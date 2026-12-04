@@ -208,4 +208,37 @@ contract AevumAgentVaultTest is Test {
         assertEq(tusd8.balanceOf(address(vault)), (1000 + 25) * TUSD8_UNIT);
         assertEq(tusd8.balanceOf(depositor), 0);
     }
+
+    function test_VetoRecovery_PreservesFrozenStatus() public {
+        vm.prank(detector);
+        vault.freezeAgent("ANOMALY_BEFORE_RECOVERY");
+        assertEq(uint8(vault.getStatus()), uint8(IAgentVault.AgentStatus.FROZEN));
+
+        vm.prank(guardians[0]);
+        uint256 recoveryId = vault.requestRecovery(owner, address(0x6666));
+        vm.prank(guardians[1]);
+        vault.approveRecovery(recoveryId);
+        vm.prank(guardians[2]);
+        vault.approveRecovery(recoveryId);
+        assertEq(uint8(vault.getStatus()), uint8(IAgentVault.AgentStatus.RECOVERY_PENDING));
+
+        vm.prank(owner);
+        vault.vetoRecovery(recoveryId);
+        assertEq(uint8(vault.getStatus()), uint8(IAgentVault.AgentStatus.FROZEN));
+    }
+
+    function test_ZeroTokenPolicy_BlocksTransfers() public {
+        vm.prank(owner);
+        vault.setTokenPolicy(address(tusd8), 0, 0);
+
+        bytes memory callData = abi.encodeWithSelector(
+            vault.ERC20_TRANSFER(),
+            merchant,
+            1 * TUSD8_UNIT
+        );
+
+        vm.prank(agent);
+        vm.expectRevert("AgentVault: TOKEN_TX_LIMIT_EXCEEDED");
+        vault.executeByAgent(address(tusd8), 0, callData);
+    }
 }

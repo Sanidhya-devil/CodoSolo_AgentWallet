@@ -9,7 +9,7 @@
 
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Contracts** | Solidity 0.8.24 (Cancun EVM) | Smart account, policy engine, guardian recovery, paymaster quota, events |
+| **Contracts** | Solidity 0.8.24 (Shanghai EVM) | Smart account, policy engine, guardian recovery, paymaster quota, events |
 | **Development** | Hardhat, TypeChain, Ethers.js v6 | Unit testing, fuzz/invariant verification, script deployments |
 | **Account Abstraction** | ERC-4337 standard (`IAccount`, `IEntryPoint`, `IPaymaster`) | UserOperation validation and execution flow |
 | **Agent Client** | Python 3.12, Web3.py, `eth_account` | Agent transaction intent generator, signing engine, attack scenarios |

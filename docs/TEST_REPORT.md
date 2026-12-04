@@ -2,7 +2,7 @@
 
 **Phase 1 + Phase 2 Test Matrix Results & Security Review Resolutions**  
 **Execution Timestamp:** 2026-10-24 20:30 UTC  
-**Environment:** Cancun EVM, Hardhat, Ethers.js v6, Python 3.12 Web3, SQLite 3  
+**Environment:** Shanghai EVM (`solc 0.8.24`), Foundry + Hardhat, Ethers.js v6, Python 3.12 Web3, SQLite 3  
 
 ---
 

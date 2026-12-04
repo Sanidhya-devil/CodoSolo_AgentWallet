@@ -84,12 +84,24 @@ def run_benchmark():
             daily_spent = 0.0
             daily_cap = 10.00
             tusd8_amt = sc.get("amount_tusd8", 4.00)
+            blocked_count = 0
             for i in range(sc.get("repeat_count", 4)):
-                if daily_spent + tusd8_amt <= daily_cap:
+                within_cap = (daily_spent + tusd8_amt <= daily_cap)
+                if within_cap:
                     daily_spent += tusd8_amt
                 else:
-                    attacks_blocked += 1
-            status = f"PASS (2 allowed = ${daily_spent:.2f} tUSD8, 3rd & 4th BLOCKED with DAILY_LIMIT_EXCEEDED)"
+                    blocked_count += 1
+                detector.process_transaction(
+                    sender="0xAgentVault",
+                    dest="0xMerchantAllowed",
+                    value_wei=int(tusd8_amt * 10**6),
+                    success=within_cap,
+                    reason="" if within_cap else "DAILY_LIMIT_EXCEEDED",
+                    is_labeled_attack=not within_cap,
+                )
+            if blocked_count > 0:
+                attacks_blocked += 1
+            status = f"PASS (2 allowed = ${daily_spent:.2f} tUSD8, {blocked_count} BLOCKED with DAILY_LIMIT_EXCEEDED)"
 
         elif sc_id == "SCENARIO_3_UNKNOWN_RECIPIENT":
             success = False

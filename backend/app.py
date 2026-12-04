@@ -12,9 +12,11 @@ import re
 
 from .db import get_db, init_db
 from .auth import hash_password, verify_password, create_access_token, decode_access_token
+from detector.rules import AnomalyDetector
 
 # Initialize database on startup
 init_db()
+anomaly_detector = AnomalyDetector()
 
 app = FastAPI(
     title="AgentVault API",
@@ -33,6 +35,7 @@ ALLOWED_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -83,6 +86,16 @@ class PolicyUpdateRequest(BaseModel):
     daily_cap_eth: float
     tx_hash: Optional[str] = None
     is_on_chain: Optional[int] = 0
+    chain_id: Optional[int] = 44005
+
+
+class DetectorEvaluateRequest(BaseModel):
+    sender: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+    dest: str = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+    amount_tusd8: float = 0.0
+    success: bool = True
+    reason: Optional[str] = ""
+    reset: Optional[bool] = False
 
 
 def validate_email_format(email: str) -> bool:
@@ -359,9 +372,9 @@ def update_policy(req: PolicyUpdateRequest, user: Optional[dict] = Depends(get_o
         0.0,
         "ALLOWED",
         "POLICY_UPDATED",
-        f"Policy limits updated: perTxCap={req.per_tx_cap_eth} ETH, dailyCap={req.daily_cap_eth} ETH",
+        f"tUSD8 policy limits updated: perTxCap=${req.per_tx_cap_eth:.2f} tUSD8, dailyCap=${req.daily_cap_eth:.2f} tUSD8",
         req.tx_hash,
-        31337,
+        req.chain_id or 44005,
         req.is_on_chain or 0,
         "PolicyUpdated"
     ))
@@ -375,6 +388,48 @@ def update_policy(req: PolicyUpdateRequest, user: Optional[dict] = Depends(get_o
         "per_tx_cap_eth": req.per_tx_cap_eth,
         "daily_cap_eth": req.daily_cap_eth,
         "message": "Policy successfully updated and persisted in SQLite database."
+    }
+
+
+@app.get("/api/detector/status")
+def detector_status():
+    return {
+        "success": True,
+        "consecutive_rejections": anomaly_detector.consecutive_rejections,
+        "recent_window_count": len(anomaly_detector.recent_request_timestamps),
+        "max_rejections_threshold": anomaly_detector.max_rejections_threshold,
+        "burst_rate_limit": anomaly_detector.burst_rate_limit,
+        "burst_window_seconds": anomaly_detector.burst_window_seconds,
+        "history_count": len(anomaly_detector.history),
+    }
+
+
+@app.post("/api/detector/evaluate")
+def detector_evaluate(req: DetectorEvaluateRequest):
+    if req.reset:
+        anomaly_detector.reset()
+        return {
+            "success": True,
+            "should_freeze": False,
+            "freeze_reason": "",
+            "consecutive_rejections": 0,
+            "recent_window_count": 0,
+        }
+
+    should_freeze, freeze_reason = anomaly_detector.record_attempt(
+        tx_hash="",
+        sender=req.sender,
+        dest=req.dest,
+        value_wei=int(max(0.0, req.amount_tusd8) * 1_000_000),
+        success=req.success,
+        reason=req.reason or "",
+    )
+    return {
+        "success": True,
+        "should_freeze": should_freeze,
+        "freeze_reason": freeze_reason,
+        "consecutive_rejections": anomaly_detector.consecutive_rejections,
+        "recent_window_count": len(anomaly_detector.recent_request_timestamps),
     }
 
 

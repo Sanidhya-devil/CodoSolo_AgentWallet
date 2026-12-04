@@ -164,8 +164,9 @@ Suite result: ok. 7 passed; 0 failed; 0 skipped
 ### 2. Verify Strict Shanghai EVM Compatibility
 
 ```bash
-# Verify all output bytecode contains no Cancun opcodes (MCOPY, TSTORE, TLOAD)
-node ../starter-kit/tools/check-shanghai.mjs contracts/out
+# Verify all output bytecode contains no Cancun opcodes (MCOPY, TSTORE, TLOAD, BLOBHASH, BLOBBASEFEE)
+cd contracts
+node scripts/check-shanghai.mjs out
 ```
 
 Expected output:
@@ -186,14 +187,37 @@ forge script script/DeployAevum.s.sol:DeployAevum \
   --legacy
 ```
 
-### 4. Run the Anomaly Detector & Attack Simulation
+### 4. Run the Anomaly Detector & Attack Simulation (Local)
 
 ```bash
 # From repository root
 python -m agent.run_scenarios
 ```
 
-### 5. Launch Owner Cyber Cockpit Dashboard
+### 5. Live On-Chain Verification on Aevum Testnet (Chain ID 44005)
+
+```bash
+# Configure environment with funded keys (get tQDAY from QDay Discord #faucet)
+cp .env.example .env
+# Edit .env with: OWNER_PRIVATE_KEY, AGENT_PRIVATE_KEY, DETECTOR_PRIVATE_KEY, GUARDIAN_*_PRIVATE_KEY
+
+# Run live testnet verification — executes 8 real on-chain tests with verifiable tx hashes
+python test_live_aevum.py
+
+# View generated evidence
+cat ONCHAIN_EVIDENCE.md
+```
+
+This runs the complete attack containment suite on live Aevum testnet:
+- Benign $1.50 tUSD8 payment ✓
+- 6 attack scenarios blocked/contained ✓ (100% detection, 0% false freeze)
+- ERC-8004 AgentCard registration & reputation scoring ✓
+- Gasless EIP-3009 deposit ✓
+- 3-of-5 Guardian recovery + owner veto ✓
+
+All transactions verifiable on https://explorer-test.qday.info.
+
+### 6. Launch Owner Cyber Cockpit Dashboard
 
 ```bash
 cd dashboard
@@ -206,10 +230,10 @@ npm run dev
 ```
 
 Navigate to `http://localhost:5173` to interact with:
-- **Telemetry Cockpit:** Real-time `tUSD8` reserve, daily spend gauges, and live Aevum Testnet indicator.
+- **Telemetry Cockpit:** **Live on-chain** `tUSD8` reserve, daily spend gauges, vault status (synced every 15s from Aevum RPC).
 - **Policy Matrix:** Dynamically adjust `tUSD8` caps and recipient allowlists with on-chain MetaMask execution.
 - **Attack Simulator:** Execute interactive attack scenarios and view instant policy rejections.
-- **ERC-8004 Trustless Agents:** Inspect on-chain AgentCards, verify trust scores, and execute `tUSD8` payments.
+- **ERC-8004 Trustless Agents:** **Live on-chain** AgentCards from Identity contract, trust scores from Reputation contract.
 - **EVM Trace Terminal:** Live Shanghai execution log stream.
 
 ---

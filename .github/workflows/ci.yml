@@ -1,0 +1,169 @@
+name: AgentVault CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  smart-contract-tests:
+    name: Smart Contract Tests (Foundry)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Install Dependencies
+        run: |
+          cd contracts
+          npm ci
+          forge install foundry-rs/forge-std --no-commit
+
+      - name: Compile Contracts
+        run: |
+          cd contracts
+          forge build
+
+      - name: Verify Shanghai EVM Compliance
+        run: |
+          cd contracts
+          # Check for Cancun opcodes (MCOPY, TSTORE, TLOAD, BLOBHASH, BLOBBASEFEE)
+          node scripts/check-shanghai.mjs out
+
+      - name: Run Foundry Test Suite
+        run: |
+          cd contracts
+          forge test -vv
+
+  python-tests:
+    name: Python Attack Scenarios & Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Install Contract Dependencies
+        run: |
+          cd contracts
+          npm ci
+          forge install foundry-rs/forge-std --no-commit
+
+      - name: Install Python Dependencies
+        run: |
+          pip install web3 eth-account python-dotenv
+
+      - name: Run Attack Scenarios (Local Anvil)
+        run: |
+          # Start anvil in background
+          anvil --chain-id 31337 --block-time 1 &
+          ANVIL_PID=$!
+          sleep 3
+          
+          # Deploy contracts to anvil
+          cd contracts
+          forge script script/DeployAevum.s.sol:DeployAevum --rpc-url http://localhost:8545 --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 --broadcast -vvv
+          
+          # Run Python scenarios against local deployment
+          cd ..
+          python -m agent.run_scenarios
+          
+          # Cleanup
+          kill $ANVIL_PID
+
+  dashboard-build:
+    name: Build Dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install Dependencies
+        run: |
+          cd dashboard
+          npm ci
+
+      - name: Typecheck & Build Dashboard
+        run: |
+          cd dashboard
+          npx tsc --noEmit
+          npm run build
+
+  live-testnet:
+    name: Live Aevum Testnet Verification
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    env:
+      AEVUM_RPC_URL: https://rpc-test.qday.info
+      OWNER_PRIVATE_KEY: ${{ secrets.OWNER_PRIVATE_KEY }}
+      AGENT_PRIVATE_KEY: ${{ secrets.AGENT_PRIVATE_KEY }}
+      DETECTOR_PRIVATE_KEY: ${{ secrets.DETECTOR_PRIVATE_KEY }}
+      GUARDIAN_1_PRIVATE_KEY: ${{ secrets.GUARDIAN_1_PRIVATE_KEY }}
+      GUARDIAN_2_PRIVATE_KEY: ${{ secrets.GUARDIAN_2_PRIVATE_KEY }}
+      GUARDIAN_3_PRIVATE_KEY: ${{ secrets.GUARDIAN_3_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies
+        run: |
+          pip install web3 eth-account python-dotenv
+
+      - name: Run Live Testnet Verification
+        run: |
+          python test_live_aevum.py
+        continue-on-error: true  # Don't fail CI if keys not configured
+
+      - name: Upload On-Chain Evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: onchain-evidence
+          path: ONCHAIN_EVIDENCE.md
+          retention-days: 30
+
+  security-audit:
+    name: Security Audit (Slither)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Contract Dependencies
+        run: |
+          cd contracts
+          npm ci
+
+      - name: Run Slither
+        uses: crytic/slither-action@v0.3.0
+        with:
+          target: contracts/src
+          args: --exclude-informational --exclude-low --detect reentrancy,uninitialized-state,tx-origin,unchecked-low-level-call
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true

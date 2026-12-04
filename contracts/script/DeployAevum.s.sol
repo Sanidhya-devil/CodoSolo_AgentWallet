@@ -3,12 +3,13 @@ pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
 import "../src/AgentVault.sol";
+import "../src/AgentVaultPaymaster.sol";
 import "../src/ERC8004Identity.sol";
 import "../src/ERC8004Reputation.sol";
 import "../src/mocks/MockUSD8.sol";
 import "../src/mocks/MockEntryPoint.sol";
 
-/// @notice Deploys AgentVault, ERC8004Identity, and ERC8004Reputation to QDay Aevum Testnet (chain 44005) or fork (440050).
+/// @notice Deploys AgentVault, AgentVaultPaymaster, ERC8004Identity, and ERC8004Reputation to QDay Aevum Testnet (chain 44005) or fork (440050).
 contract DeployAevum is Script {
     address constant AEVUM_TUSD8 = 0x456569838f1d43009A91ebA4263147Afd7233483;
     uint256 constant ANVIL_CHAIN = 31337;
@@ -19,6 +20,7 @@ contract DeployAevum is Script {
         external
         returns (
             AgentVault vault,
+            AgentVaultPaymaster paymaster,
             ERC8004Identity identity,
             ERC8004Reputation reputation,
             address token
@@ -52,13 +54,15 @@ contract DeployAevum is Script {
         // 4. Deploy EntryPoint (mock if local/testnet without official bundler)
         MockEntryPoint entryPoint = new MockEntryPoint();
 
-        // 5. Deploy AgentVault Smart Account
+        // 5. Deploy AgentVault Smart Account & Paymaster
         vault = new AgentVault(
             IEntryPoint(address(entryPoint)),
             deployer,
             guardians,
             48 hours
         );
+        paymaster = new AgentVaultPaymaster(IEntryPoint(address(entryPoint)), deployer);
+        paymaster.setQuota(address(vault), 50, 1 ether, true);
 
         // 6. Initial Policy Configuration for tUSD8:
         // Set agent key (defaulting to separate agent account, or AGENT_KEY env)
@@ -84,11 +88,18 @@ contract DeployAevum is Script {
         console.log("Chain ID         :", block.chainid);
         console.log("Deployer / Owner :", deployer);
         console.log("AgentVault       :", address(vault));
+        console.log("Paymaster        :", address(paymaster));
         console.log("ERC8004Identity  :", address(identity));
         console.log("ERC8004Reputation:", address(reputation));
         console.log("tUSD8 Token      :", token);
         console.log("Merchant Recipient:", merchant);
         console.log("Agent Key        :", agentKey);
+        console.log("--------------------------------------------------");
+        console.log("Dashboard .env overrides:");
+        console.log("VITE_VAULT_ADDRESS=", address(vault));
+        console.log("VITE_IDENTITY_ADDRESS=", address(identity));
+        console.log("VITE_REPUTATION_ADDRESS=", address(reputation));
+        console.log("VITE_TUSD8_ADDRESS=", token);
         console.log("==================================================");
     }
 }

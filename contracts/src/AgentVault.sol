@@ -66,6 +66,7 @@ contract AgentVault is IAgentVault, IAccount {
 
     // State & Policy
     AgentStatus public agentStatus;
+    AgentStatus private _statusBeforeRecovery;
     Policy public policy;
 
     // Allowlists
@@ -74,6 +75,7 @@ contract AgentVault is IAgentVault, IAccount {
     mapping(address => mapping(bytes4 => bool)) public allowedSelectors;
 
     // Token-specific per-tx caps and daily caps (e.g. for tUSD8)
+    mapping(address => bool) public tokenPolicyConfigured;
     mapping(address => uint256) public tokenPerTxCap;
     mapping(address => uint256) public tokenDailyCap;
     mapping(address => uint256) public tokenSpentInWindow;
@@ -195,6 +197,7 @@ contract AgentVault is IAgentVault, IAccount {
 
     function setTokenPolicy(address token, uint256 perTxCap, uint256 dailyCap) external override onlyOwner {
         require(perTxCap <= dailyCap, "AgentVault: token perTxCap exceeds dailyCap");
+        tokenPolicyConfigured[token] = true;
         tokenPerTxCap[token] = perTxCap;
         tokenDailyCap[token] = dailyCap;
         if (tokenWindowStart[token] == 0) {
@@ -272,7 +275,7 @@ contract AgentVault is IAgentVault, IAccount {
         }
 
         // Decode callData to enforce policy rules atomically
-        (bool inPolicy, string memory reason, address dest, uint256 val) = _validateAgentCallData(userOp.callData);
+        (bool inPolicy, string memory reason, address dest, uint256 val, address tokenDest, uint256 tokenAmount) = _validateAgentCallData(userOp.callData);
         if (!inPolicy) {
             emit TransactionBlocked(reason, dest, val);
             return SIG_VALIDATION_FAILED;
@@ -280,14 +283,17 @@ contract AgentVault is IAgentVault, IAccount {
 
         // Record spending window accounting
         _recordSpend(val);
+        if (tokenAmount > 0) {
+            _recordTokenSpend(tokenDest, tokenAmount);
+        }
 
         _payPrefund(missingAccountFunds);
         return SIG_VALIDATION_SUCCESS;
     }
 
-    function _validateAgentCallData(bytes calldata callData) internal view returns (bool, string memory, address, uint256) {
+    function _validateAgentCallData(bytes calldata callData) internal view returns (bool, string memory, address, uint256, address, uint256) {
         if (callData.length < 4) {
-            return (false, TARGET_NOT_ALLOWED, address(0), 0);
+            return (false, TARGET_NOT_ALLOWED, address(0), 0, address(0), 0);
         }
 
         bytes4 selector = bytes4(callData[:4]);
@@ -297,79 +303,81 @@ contract AgentVault is IAgentVault, IAccount {
             
             // Per-transaction ETH limit
             if (policy.perTxCap > 0 && val > policy.perTxCap) {
-                return (false, TX_LIMIT_EXCEEDED, dest, val);
+                return (false, TX_LIMIT_EXCEEDED, dest, val, address(0), 0);
             }
 
             // Daily ETH limit
             uint256 currentSpend = _calculateCurrentWindowSpend();
             if (policy.dailyCap > 0 && currentSpend + val > policy.dailyCap) {
-                return (false, DAILY_LIMIT_EXCEEDED, dest, val);
+                return (false, DAILY_LIMIT_EXCEEDED, dest, val, address(0), 0);
             }
 
             // Pure ETH transfer -> destination must be in allowedRecipients
             if (innerFunc.length == 0) {
                 if (!allowedRecipients[dest]) {
-                    return (false, RECIPIENT_NOT_ALLOWED, dest, val);
+                    return (false, RECIPIENT_NOT_ALLOWED, dest, val, address(0), 0);
                 }
-                return (true, "", dest, val);
+                return (true, "", dest, val, address(0), 0);
             }
 
             // Contract call -> target address must be in allowedTargets
             if (!allowedTargets[dest]) {
-                return (false, TARGET_NOT_ALLOWED, dest, val);
+                return (false, TARGET_NOT_ALLOWED, dest, val, address(0), 0);
             }
 
             if (innerFunc.length < 4) {
-                return (false, TARGET_NOT_ALLOWED, dest, val);
+                return (false, TARGET_NOT_ALLOWED, dest, val, address(0), 0);
             }
 
             bytes4 innerSelector = bytes4(innerFunc);
 
             // Function selector must be explicitly allowed
             if (!allowedSelectors[dest][innerSelector]) {
-                return (false, TARGET_NOT_ALLOWED, dest, val);
+                return (false, TARGET_NOT_ALLOWED, dest, val, address(0), 0);
             }
 
             // P0 FIX: Token-aware inspection for ERC-20 transfer(address,uint256)
             if (innerSelector == ERC20_TRANSFER) {
                 if (innerFunc.length < 68) {
-                    return (false, TARGET_NOT_ALLOWED, dest, val);
+                    return (false, TARGET_NOT_ALLOWED, dest, val, address(0), 0);
                 }
                 address tokenRecipient;
                 uint256 tokenAmount;
                 assembly {
-                    tokenRecipient := mload(add(innerFunc, 36))
+                    tokenRecipient := and(mload(add(innerFunc, 36)), 0xffffffffffffffffffffffffffffffffffffffff)
                     tokenAmount := mload(add(innerFunc, 68))
                 }
                 
                 // Recipient must be in allowedRecipients
                 if (!allowedRecipients[tokenRecipient]) {
-                    return (false, RECIPIENT_NOT_ALLOWED, tokenRecipient, 0);
+                    return (false, RECIPIENT_NOT_ALLOWED, tokenRecipient, 0, address(0), 0);
                 }
 
-                // If a token per-tx cap is configured, enforce it
-                if (tokenPerTxCap[dest] > 0 && tokenAmount > tokenPerTxCap[dest]) {
-                    return (false, TX_LIMIT_EXCEEDED, dest, tokenAmount);
+                // If a token per-tx cap is configured, enforce it (including explicit 0 cap)
+                if ((tokenPolicyConfigured[dest] || tokenPerTxCap[dest] > 0) && tokenAmount > tokenPerTxCap[dest]) {
+                    return (false, TX_LIMIT_EXCEEDED, dest, tokenAmount, address(0), 0);
                 }
 
-                // If a token daily cap is configured, enforce it
+                // If a token daily cap is configured, enforce it (including explicit 0 cap)
                 uint256 currentTokenSpend = _calculateTokenWindowSpend(dest);
-                if (tokenDailyCap[dest] > 0 && currentTokenSpend + tokenAmount > tokenDailyCap[dest]) {
-                    return (false, DAILY_LIMIT_EXCEEDED, dest, tokenAmount);
+                if ((tokenPolicyConfigured[dest] || tokenDailyCap[dest] > 0) && currentTokenSpend + tokenAmount > tokenDailyCap[dest]) {
+                    return (false, DAILY_LIMIT_EXCEEDED, dest, tokenAmount, address(0), 0);
                 }
+
+                return (true, "", dest, val, dest, tokenAmount);
             }
 
             // Prohibit arbitrary ERC-20 approve by default to prevent allowance drains
             if (innerSelector == ERC20_APPROVE) {
                 if (!allowedSelectors[dest][ERC20_APPROVE]) {
-                    return (false, TARGET_NOT_ALLOWED, dest, val);
+                    return (false, TARGET_NOT_ALLOWED, dest, val, address(0), 0);
                 }
             }
 
-            return (true, "", dest, val);
+            return (true, "", dest, val, address(0), 0);
         }
 
-        return (false, TARGET_NOT_ALLOWED, address(0), 0);
+        return (false, TARGET_NOT_ALLOWED, address(0), 0, address(0), 0);
     }
 
     function _calculateCurrentWindowSpend() internal view returns (uint256) {
@@ -492,6 +500,11 @@ contract AgentVault is IAgentVault, IAccount {
             revert("AgentVault: TARGET_NOT_ALLOWED");
         }
 
+        if (func.length < 4) {
+            emit TransactionBlocked(TARGET_NOT_ALLOWED, dest, value);
+            revert("AgentVault: INVALID_CALLDATA");
+        }
+
         bytes4 innerSelector = bytes4(func[:4]);
         if (!allowedSelectors[dest][innerSelector]) {
             emit TransactionBlocked(TARGET_NOT_ALLOWED, dest, value);
@@ -499,7 +512,11 @@ contract AgentVault is IAgentVault, IAccount {
         }
 
         // Token inspection for ERC20_TRANSFER
-        if (innerSelector == ERC20_TRANSFER && func.length >= 68) {
+        if (innerSelector == ERC20_TRANSFER) {
+            if (func.length < 68) {
+                emit TransactionBlocked(TARGET_NOT_ALLOWED, dest, value);
+                revert("AgentVault: INVALID_CALLDATA");
+            }
             (address tokenRecipient, uint256 tokenAmount) = abi.decode(func[4:], (address, uint256));
 
             if (!allowedRecipients[tokenRecipient]) {
@@ -507,13 +524,13 @@ contract AgentVault is IAgentVault, IAccount {
                 revert("AgentVault: RECIPIENT_NOT_ALLOWED");
             }
 
-            if (tokenPerTxCap[dest] > 0 && tokenAmount > tokenPerTxCap[dest]) {
+            if ((tokenPolicyConfigured[dest] || tokenPerTxCap[dest] > 0) && tokenAmount > tokenPerTxCap[dest]) {
                 emit TransactionBlocked(TX_LIMIT_EXCEEDED, dest, tokenAmount);
                 revert("AgentVault: TOKEN_TX_LIMIT_EXCEEDED");
             }
 
             uint256 currentTokenSpend = _calculateTokenWindowSpend(dest);
-            if (tokenDailyCap[dest] > 0 && currentTokenSpend + tokenAmount > tokenDailyCap[dest]) {
+            if ((tokenPolicyConfigured[dest] || tokenDailyCap[dest] > 0) && currentTokenSpend + tokenAmount > tokenDailyCap[dest]) {
                 emit TransactionBlocked(DAILY_LIMIT_EXCEEDED, dest, tokenAmount);
                 revert("AgentVault: TOKEN_DAILY_LIMIT_EXCEEDED");
             }
@@ -655,6 +672,9 @@ contract AgentVault is IAgentVault, IAccount {
         // Threshold reached (3-of-5): starts 48-hour delay window and blocks agent operations
         if (req.approvalCount == 3) {
             req.thresholdMetTimestamp = block.timestamp;
+            if (agentStatus != AgentStatus.RECOVERY_PENDING) {
+                _statusBeforeRecovery = agentStatus;
+            }
             agentStatus = AgentStatus.RECOVERY_PENDING;
         }
     }
@@ -667,7 +687,9 @@ contract AgentVault is IAgentVault, IAccount {
 
         req.vetoed = true;
         if (agentStatus == AgentStatus.RECOVERY_PENDING) {
-            agentStatus = AgentStatus.ACTIVE;
+            agentStatus = (_statusBeforeRecovery == AgentStatus.FROZEN || _statusBeforeRecovery == AgentStatus.REVOKED)
+                ? _statusBeforeRecovery
+                : (agentKey == address(0) ? AgentStatus.REVOKED : AgentStatus.ACTIVE);
         }
 
         emit RecoveryVetoed(recoveryId, msg.sender);

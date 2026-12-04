@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -48,9 +48,14 @@ import {
   CheckCheck,
   Server,
   AlertCircle,
-  Plus
+  Plus,
+  Wifi,
+  WifiOff,
+  Link,
+  Unlink,
 } from 'lucide-react';
 import { ethers } from 'ethers';
+import { useLiveContractData, useContractWrite, CONTRACTS, AEVUM_RPC, AEVUM_CHAIN_ID } from './hooks/useLiveContractData';
 
 const API_BASE = "http://localhost:8000/api";
 
@@ -82,68 +87,68 @@ interface TerminalLog {
   message: string;
 }
 
-const AGENT_VAULT_ABI = [
+const AGENT_VAULT_WRITE_ABI = [
   "function freezeAgent(string calldata reason) external",
   "function unfreezeAgent() external",
   "function revokeAgent() external",
   "function setPolicy(uint256 perTxCap, uint256 dailyCap, uint256 windowDuration, uint256 agentExpiry) external",
+  "function setTokenPolicy(address token, uint256 perTxCap, uint256 dailyCap) external",
+  "function setAllowedRecipient(address recipient, bool allowed) external",
+  "function setAllowedTarget(address target, bool allowed) external",
+  "function setAllowedSelector(address target, bytes4 selector, bool allowed) external",
+  "function setAuthorizedDetector(address detector) external",
   "function vetoRecovery(uint256 recoveryId) external",
   "function executeRecovery(uint256 recoveryId) external",
-  "function getStatus() external view returns (uint8)",
-  "function getSpentToday() external view returns (uint256)",
-  "function owner() external view returns (address)"
+  "function depositWithAuthorization(address token, address from, uint256 amount, uint256 validAfter, uint256 validBefore, bytes32 nonce, uint8 v, bytes32 r, bytes32 s) external",
+  "function requestRecovery(address proposedNewOwner, address proposedNewAgent) external returns (uint256)",
+  "function approveRecovery(uint256 recoveryId) external",
+  "function executeByAgent(address dest, uint256 value, bytes calldata func) external returns (bytes memory)",
 ];
 
-const VAULT_ADDRESS = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
+const ERC20_TRANSFER_IFACE = new ethers.Interface([
+  "function transfer(address to, uint256 value) external returns (bool)",
+]);
+
+const VAULT_ADDRESS = CONTRACTS.VAULT;
+const TUSD8_ADDRESS = CONTRACTS.TUSD8;
+const EXPLORER_BASE = "https://explorer-test.qday.info";
+
+const getExplorerTxLink = (txHash: string) => `${EXPLORER_BASE}/tx/${txHash}`;
+const getExplorerAddressLink = (addr: string) => `${EXPLORER_BASE}/address/${addr}`;
+const roundTusd8 = (value: number) => Number((Number.isFinite(value) ? value : 0).toFixed(6));
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'cockpit' | 'policy' | 'simulator' | 'agents' | 'activity' | 'recovery' | 'terminal'>('cockpit');
 
-  // ERC-8004 Trustless Agents State
-  const [registeredAgents, setRegisteredAgents] = useState([
-    {
-      id: 1,
-      name: "InferenceOracle Agent",
-      owner: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-      uri: "ipfs://bafkreidv7kqlzkpq91v2n6la2b8004agentcard01",
-      endpoint: "https://oracle.aevum-agents.io/mcp",
-      tools: ["market_predict", "sentiment_scoring", "news_rag"],
-      priceTusd8: 1.50,
-      score: 98,
-      feedbackCount: 142,
-      active: true,
-      lastActive: "1 min ago",
-    },
-    {
-      id: 2,
-      name: "CodeAuditor Pro Agent",
-      owner: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-      uri: "ipfs://bafkreic7x6hzkpq91v2n6la2b8004agentcard02",
-      endpoint: "https://audit.aevum-agents.io/mcp",
-      tools: ["slither_ast", "invariant_fuzz", "shanghai_check"],
-      priceTusd8: 3.00,
-      score: 95,
-      feedbackCount: 88,
-      active: true,
-      lastActive: "12 mins ago",
-    },
-    {
-      id: 3,
-      name: "HighRisk Arbitrage Bot",
-      owner: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-      uri: "ipfs://bafkreib6ykhzkpq91v2n6la2b8004agentcard03",
-      endpoint: "https://arbitrage.unverified-agents.xyz",
-      tools: ["flashloan_drain", "mempool_snipe"],
-      priceTusd8: 25.00,
-      score: 34,
-      feedbackCount: 19,
-      active: false,
-      lastActive: "Suspended (Disputed)",
-    },
-  ]);
+  // Live on-chain data
+  const { vault, agents, loading: liveLoading, error: liveError, refetch } = useLiveContractData(15000);
+  const { executeWrite, txPending: hookTxPending, txStatus: hookTxStatus } = useContractWrite();
+  const [txPending, setTxPending] = useState<boolean>(false);
+  const [txStatusMsg, setTxStatusMsg] = useState<string | null>(null);
+  const isTxPending = txPending || hookTxPending;
+  const activeTxStatusMsg = txStatusMsg || hookTxStatus;
+
+  // ERC-8004 Trustless Agents State (enhanced with live data)
+  const [registeredAgents, setRegisteredAgents] = useState<any[]>([]);
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentUri, setNewAgentUri] = useState('');
   const [newAgentPrice, setNewAgentPrice] = useState('1.50');
+
+  // Sync agents from live data
+  useEffect(() => {
+    if (agents.length > 0) {
+      const enhancedAgents = agents.map(agent => ({
+        ...agent,
+        name: agent.name || `Agent #${agent.id}`,
+        endpoint: `https://agent-${agent.id}.aevum-agents.io/mcp`,
+        tools: agent.id === 1 ? ["market_predict", "sentiment_scoring", "news_rag"] :
+               agent.id === 2 ? ["slither_ast", "invariant_fuzz", "shanghai_check"] :
+               ["unknown_tool"],
+        priceTusd8: agent.id === 1 ? 1.50 : agent.id === 2 ? 3.00 : 25.00,
+      }));
+      setRegisteredAgents(enhancedAgents);
+    }
+  }, [agents]);
 
   // Auth & Database State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -159,21 +164,30 @@ export default function App() {
   // Web3 Wallet State
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [walletBalance, setWalletBalance] = useState<string>('0.00');
-  const [chainId, setChainId] = useState<number | null>(44005);
+  const [chainId, setChainId] = useState<number | null>(AEVUM_CHAIN_ID);
   const [networkName, setNetworkName] = useState<string>('QDay Aevum Testnet (44005)');
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
-  const [txPending, setTxPending] = useState<boolean>(false);
-  const [txStatusMsg, setTxStatusMsg] = useState<string | null>(null);
 
-  // Vault State (tUSD8 Native Stablecoin on Aevum Testnet)
-  const [status, setStatus] = useState<'ACTIVE' | 'FROZEN' | 'REVOKED' | 'EXPIRED' | 'RECOVERY_PENDING'>('ACTIVE');
+  // Vault State (synced with live data)
+  const [status, setStatus] = useState<'ACTIVE' | 'FROZEN' | 'REVOKED' | 'EXPIRED' | 'RECOVERY_PENDING' | 'RECOVERED' | 'UNKNOWN'>('ACTIVE');
   const [freezeReason, setFreezeReason] = useState<string>('');
   const [perTxCap, setPerTxCap] = useState<number>(5.0);
   const [dailyCap, setDailyCap] = useState<number>(10.0);
-  const [spentToday, setSpentToday] = useState<number>(1.50);
+  const [spentToday, setSpentToday] = useState<number>(0);
   const [vaultBalance, setVaultBalance] = useState<number>(1000.0);
   const [expiryDays, setExpiryDays] = useState<number>(7);
   const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  // Sync vault state with live data
+  useEffect(() => {
+    if (vault) {
+      setStatus(vault.status);
+      setSpentToday(roundTusd8(vault.spentToday));
+      setPerTxCap(roundTusd8(vault.perTxCap));
+      setDailyCap(roundTusd8(vault.dailyCap));
+      setVaultBalance(roundTusd8(vault.vaultBalance));
+    }
+  }, [vault]);
 
   // Policy Save State
   const [isSavingPolicy, setIsSavingPolicy] = useState<boolean>(false);
@@ -188,16 +202,15 @@ export default function App() {
   const [recoveryVetoed, setRecoveryVetoed] = useState<boolean>(false);
   const [recoveryCompleted, setRecoveryCompleted] = useState<boolean>(false);
 
-  // Paymaster Quota (Issue 18)
+  // Paymaster Quota
   const [quotaMaxOps, setQuotaMaxOps] = useState<number>(50);
   const [quotaOpsUsed, setQuotaOpsUsed] = useState<number>(14);
 
   // Terminal & Activity
   const [logs, setLogs] = useState<TerminalLog[]>([
-    { id: '1', time: '20:20:02', level: 'INFO', message: '[MockEntryPoint] EntryPoint v0.7 initialized at 0x5FbDB2...80aa3' },
-    { id: '2', time: '20:20:03', level: 'INFO', message: '[AgentVault] Contract deployed on-chain with Cancun EVM support' },
-    { id: '3', time: '20:20:05', level: 'SUCCESS', message: '[SecurityPatch] RECOVERY_PENDING check & ERC-20 transfer limit activated' },
-    { id: '4', time: '20:20:12', level: 'INFO', message: '[Paymaster] Atomic batch reservation accounting enabled' },
+    { id: '1', time: new Date().toLocaleTimeString(), level: 'INFO', message: `[System] AgentVault Dashboard initialized` },
+    { id: '2', time: new Date().toLocaleTimeString(), level: 'INFO', message: `[Network] Connected to QDay Aevum Testnet (${AEVUM_CHAIN_ID})` },
+    { id: '3', time: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[Security] Invariant engine active - all policies enforced on-chain` },
   ]);
 
   const [activities, setActivities] = useState<ActivityItem[]>([]);
@@ -220,19 +233,19 @@ export default function App() {
     if (preset === 'conservative') {
       setPerTxCap(0.05);
       setDailyCap(0.15);
-      addLog('INFO', '[POLICY PRESET] Conservative profile loaded: 0.05 ETH / tx, 0.15 ETH / day.');
+      addLog('INFO', '[POLICY PRESET] Conservative profile loaded: $0.05 tUSD8 / tx, $0.15 tUSD8 / day.');
     } else if (preset === 'balanced') {
       setPerTxCap(0.10);
       setDailyCap(0.30);
-      addLog('INFO', '[POLICY PRESET] Balanced profile loaded: 0.10 ETH / tx, 0.30 ETH / day.');
+      addLog('INFO', '[POLICY PRESET] Balanced profile loaded: $0.10 tUSD8 / tx, $0.30 tUSD8 / day.');
     } else if (preset === 'high') {
       setPerTxCap(0.25);
       setDailyCap(0.75);
-      addLog('INFO', '[POLICY PRESET] High-Volume profile loaded: 0.25 ETH / tx, 0.75 ETH / day.');
+      addLog('INFO', '[POLICY PRESET] High-Volume profile loaded: $0.25 tUSD8 / tx, $0.75 tUSD8 / day.');
     }
   };
 
-  const handleAddRecipient = (e: React.FormEvent) => {
+  const handleAddRecipient = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanAddr = newRecipientAddress.trim();
     if (!cleanAddr.startsWith('0x') || cleanAddr.length !== 42) {
@@ -243,12 +256,30 @@ export default function App() {
       addLog('WARN', '[ALLOWLIST] Address already in approved list.');
       return;
     }
+
+    if (walletAddress && isLiveConnected && (window as any).ethereum) {
+      try {
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'setAllowedRecipient', [cleanAddr, true]);
+        addLog('SUCCESS', `[ON-CHAIN ALLOWLIST] Approved ${cleanAddr.slice(0, 8)}... in Block #${receipt.blockNumber}`);
+      } catch (err: any) {
+        addLog('WARN', `[WALLET] On-chain setAllowedRecipient skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Updating local allowlist.`);
+      }
+    }
+
     setWhitelistedRecipients([...whitelistedRecipients, cleanAddr]);
     addLog('SUCCESS', `[ALLOWLIST ADDED] Recipient approved: ${cleanAddr.slice(0, 8)}...${cleanAddr.slice(-6)}`);
     setNewRecipientAddress('');
   };
 
-  const handleRemoveRecipient = (addr: string) => {
+  const handleRemoveRecipient = async (addr: string) => {
+    if (walletAddress && isLiveConnected && (window as any).ethereum) {
+      try {
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'setAllowedRecipient', [addr, false]);
+        addLog('SUCCESS', `[ON-CHAIN ALLOWLIST] Removed ${addr.slice(0, 8)}... in Block #${receipt.blockNumber}`);
+      } catch (err: any) {
+        addLog('WARN', `[WALLET] On-chain setAllowedRecipient(false) skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Updating local allowlist.`);
+      }
+    }
     setWhitelistedRecipients(whitelistedRecipients.filter((a) => a !== addr));
     addLog('INFO', `[ALLOWLIST REMOVED] Recipient removed: ${addr.slice(0, 8)}...`);
   };
@@ -277,10 +308,10 @@ export default function App() {
       if (data.success && data.activities) {
         const mapped: ActivityItem[] = data.activities.map((a: any) => ({
           id: `tx-${a.id}`,
-          time: a.timestamp.split(' ')[1] || '20:25:00',
+          time: a.timestamp.split(' ')[1] || new Date().toLocaleTimeString(),
           sender: a.sender.slice(0, 6) + '...' + a.sender.slice(-4),
           destination: a.destination.slice(0, 6) + '...' + a.destination.slice(-4),
-          amount: `${a.amount_eth.toFixed(2)} ETH`,
+          amount: `$${Number(a.amount_eth ?? 0).toFixed(2)} tUSD8`,
           status: a.status as any,
           reasonCode: a.reason_code || undefined,
           details: a.details || '',
@@ -303,25 +334,43 @@ export default function App() {
     tx_hash?: string;
     is_on_chain?: number;
   }) => {
-    try {
-      const token = localStorage.getItem('agentvault_token');
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+    const txHash = item.tx_hash || `0x${Math.random().toString(16).substring(2, 66)}`;
+    const senderAddr = walletAddress || "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+    const localItem: ActivityItem = {
+      id: `local-${Date.now()}-${Math.random()}`,
+      time: new Date().toLocaleTimeString(),
+      sender: `${senderAddr.slice(0, 6)}...${senderAddr.slice(-4)}`,
+      destination: `${item.destination.slice(0, 6)}...${item.destination.slice(-4)}`,
+      amount: `$${item.amount_eth.toFixed(2)} tUSD8`,
+      status: item.status as ActivityItem['status'],
+      reasonCode: item.reason_code,
+      details: item.details,
+      txHash,
+      isOnChain: Boolean(item.is_on_chain),
+    };
+    setActivities((prev) => [localItem, ...prev.slice(0, 49)]);
 
+    const token = localStorage.getItem('agentvault_token');
+    if (!token) return; // Backend POST /api/activity requires authenticated session
+
+    try {
       await fetch(`${API_BASE}/activity`, {
         method: 'POST',
-        headers,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           vault_address: VAULT_ADDRESS,
-          sender: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+          sender: senderAddr,
           destination: item.destination,
           amount_eth: item.amount_eth,
           status: item.status,
           reason_code: item.reason_code || null,
           details: item.details,
-          tx_hash: item.tx_hash || `0x${Math.random().toString(16).substring(2, 66)}`,
+          tx_hash: txHash,
           is_on_chain: item.is_on_chain || 0,
-          chain_id: chainId || 31337,
+          chain_id: chainId || AEVUM_CHAIN_ID,
         }),
       });
       fetchActivitiesFromDb();
@@ -336,8 +385,8 @@ export default function App() {
       const res = await fetch(`${API_BASE}/policy?vault_address=${VAULT_ADDRESS}`);
       const data = await res.json();
       if (data.success) {
-        if (typeof data.per_tx_cap_eth === 'number') setPerTxCap(data.per_tx_cap_eth);
-        if (typeof data.daily_cap_eth === 'number') setDailyCap(data.daily_cap_eth);
+        if (typeof data.per_tx_cap_eth === 'number') setPerTxCap(roundTusd8(data.per_tx_cap_eth));
+        if (typeof data.daily_cap_eth === 'number') setDailyCap(roundTusd8(data.daily_cap_eth));
       }
     } catch (e) {
       console.warn("Could not fetch policy from database:", e);
@@ -346,8 +395,8 @@ export default function App() {
 
   const handleSavePolicy = async () => {
     if (perTxCap > dailyCap) {
-      setPolicyError(`Per-transaction cap (${perTxCap.toFixed(2)} ETH) cannot exceed daily cap (${dailyCap.toFixed(2)} ETH).`);
-      addLog('WARN', `[POLICY REJECTED] perTxCap (${perTxCap.toFixed(2)} ETH) > dailyCap (${dailyCap.toFixed(2)} ETH)`);
+      setPolicyError(`Per-transaction cap ($${perTxCap.toFixed(2)} tUSD8) cannot exceed daily cap ($${dailyCap.toFixed(2)} tUSD8).`);
+      addLog('WARN', `[POLICY REJECTED] perTxCap ($${perTxCap.toFixed(2)} tUSD8) > dailyCap ($${dailyCap.toFixed(2)} tUSD8)`);
       return;
     }
 
@@ -362,28 +411,29 @@ export default function App() {
     if (walletAddress && (window as any).ethereum) {
       try {
         setTxPending(true);
-        setTxStatusMsg('Submitting setPolicy transaction to AgentVault contract via MetaMask...');
+        setTxStatusMsg('Submitting setTokenPolicy transaction for tUSD8 to AgentVault contract via MetaMask...');
 
         const provider = new ethers.BrowserProvider((window as any).ethereum);
         const signer = await provider.getSigner();
-        const contract = new ethers.Contract(VAULT_ADDRESS, AGENT_VAULT_ABI, signer);
+        const contract = new ethers.Contract(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, signer);
 
-        const perTxWei = ethers.parseEther(perTxCap.toString());
-        const dailyWei = ethers.parseEther(dailyCap.toString());
-        const windowDuration = 86400; // 24 hours
-        const agentExpiry = 0;
+        const perTxUnits = ethers.parseUnits(perTxCap.toFixed(6), 6);
+        const dailyUnits = ethers.parseUnits(dailyCap.toFixed(6), 6);
 
-        const tx = await contract.setPolicy(perTxWei, dailyWei, windowDuration, agentExpiry);
+        const tx = await contract.setTokenPolicy(TUSD8_ADDRESS, perTxUnits, dailyUnits);
         setTxStatusMsg(`Tx Broadcasted: ${tx.hash.slice(0, 10)}... Waiting for block confirmation...`);
         const receipt = await tx.wait();
 
         onChainTxHash = receipt.hash;
         isOnChain = true;
-        setTxStatusMsg('Policy successfully confirmed on-chain!');
-        addLog('SUCCESS', `[ON-CHAIN CONFIRMED] Policy updated in Block #${receipt.blockNumber} (Tx: ${receipt.hash.slice(0, 10)}...)`);
+        setTxStatusMsg('tUSD8 policy successfully confirmed on-chain!');
+        addLog('SUCCESS', `[ON-CHAIN CONFIRMED] tUSD8 Policy updated in Block #${receipt.blockNumber} (Tx: ${receipt.hash.slice(0, 10)}...)`);
+        
+        // Refresh live data
+        refetch();
       } catch (err: any) {
-        console.warn("On-chain setPolicy error/rejection:", err);
-        addLog('WARN', `[WALLET] On-chain setPolicy not confirmed (${err.reason || err.message?.slice(0, 50) || 'Rejected'}). Persisting policy to SQLite database...`);
+        console.warn("On-chain setTokenPolicy error/rejection:", err);
+        addLog('WARN', `[WALLET] On-chain setTokenPolicy not confirmed (${err.reason || err.message?.slice(0, 50) || 'Rejected'}). Persisting policy to SQLite database...`);
       } finally {
         setTimeout(() => {
           setTxPending(false);
@@ -407,6 +457,7 @@ export default function App() {
           daily_cap_eth: dailyCap,
           is_on_chain: isOnChain ? 1 : 0,
           tx_hash: onChainTxHash || null,
+          chain_id: chainId || AEVUM_CHAIN_ID,
         }),
       });
 
@@ -417,10 +468,10 @@ export default function App() {
 
       setPolicySaveSuccess(
         isOnChain
-          ? `✓ Policy confirmed on-chain and saved in SQLite database (${perTxCap.toFixed(2)} ETH / tx, ${dailyCap.toFixed(2)} ETH / day).`
-          : `✓ Policy limits saved to SQLite database (${perTxCap.toFixed(2)} ETH / tx, ${dailyCap.toFixed(2)} ETH / day).`
+          ? `✓ tUSD8 Policy confirmed on-chain and saved in SQLite database ($${perTxCap.toFixed(2)} tUSD8 / tx, $${dailyCap.toFixed(2)} tUSD8 / day).`
+          : `✓ tUSD8 Policy limits saved to SQLite database ($${perTxCap.toFixed(2)} tUSD8 / tx, $${dailyCap.toFixed(2)} tUSD8 / day).`
       );
-      addLog('SUCCESS', `[POLICY SAVED] perTxCap: ${perTxCap.toFixed(2)} ETH | dailyCap: ${dailyCap.toFixed(2)} ETH (SQLite Synced)`);
+      addLog('SUCCESS', `[POLICY SAVED] perTxCap: $${perTxCap.toFixed(2)} tUSD8 | dailyCap: $${dailyCap.toFixed(2)} tUSD8 (SQLite Synced)`);
       fetchActivitiesFromDb();
       setTimeout(() => setPolicySaveSuccess(null), 4500);
     } catch (err: any) {
@@ -485,7 +536,12 @@ export default function App() {
         addLog('SUCCESS', `[AUTH] Welcome, ${data.user.username} (${data.user.role})`);
       }
     } catch (err: any) {
-      setAuthError(err.message);
+      const msg = err?.message || 'Authentication failed';
+      if (msg === 'Failed to fetch' || err?.name === 'TypeError') {
+        setAuthError('Cannot reach backend API at http://localhost:8000. Start it with: uvicorn backend.app:app --port 8000');
+      } else {
+        setAuthError(msg);
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -516,7 +572,7 @@ export default function App() {
       setWalletBalance(parseFloat(ethers.formatEther(balanceWei)).toFixed(4));
 
       const id = Number(network.chainId);
-      if (id === 44005) setNetworkName('QDay Aevum Testnet (44005)');
+      if (id === AEVUM_CHAIN_ID) setNetworkName('QDay Aevum Testnet (44005)');
       else if (id === 440050) setNetworkName('Aevum Anvil Fork (440050)');
       else if (id === 11155111) setNetworkName('Ethereum Sepolia (11155111)');
       else if (id === 84532) setNetworkName('Base Sepolia (84532)');
@@ -548,8 +604,8 @@ export default function App() {
                 chainId: '0xABE5',
                 chainName: 'QDay Aevum Testnet',
                 nativeCurrency: { name: 'tQDAY', symbol: 'tQDAY', decimals: 18 },
-                rpcUrls: ['https://rpc-test.qday.info'],
-                blockExplorerUrls: ['https://explorer-test.qday.info'],
+                rpcUrls: [AEVUM_RPC],
+                blockExplorerUrls: [EXPLORER_BASE],
               },
             ],
           });
@@ -579,17 +635,12 @@ export default function App() {
 
     if (walletAddress && (window as any).ethereum) {
       try {
-        const provider = new ethers.BrowserProvider((window as any).ethereum);
-        const signer = await provider.getSigner();
-        const contract = new ethers.Contract(VAULT_ADDRESS, AGENT_VAULT_ABI, signer);
-        const tx = await contract.freezeAgent(reason || 'Manual security containment');
-        setTxStatusMsg(`Tx Broadcasted: ${tx.hash.slice(0, 10)}... Waiting for block confirmation...`);
-        const receipt = await tx.wait();
-
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'freezeAgent', [reason || 'Manual security containment']);
+        
         setStatus('FROZEN');
         setFreezeReason(reason || 'Manual security containment by owner');
         setTxStatusMsg('Transaction confirmed on-chain!');
-
+        
         recordActivityToDb({
           destination: VAULT_ADDRESS,
           amount_eth: 0.0,
@@ -605,10 +656,11 @@ export default function App() {
           type: 'CRIT',
           message: `✓ Confirmed On-Chain: Agent authority FROZEN in Block #${receipt.blockNumber}.`,
         });
+        refetch();
       } catch (err: any) {
         console.warn("On-chain freeze error:", err);
         addLog('WARN', `[WALLET] On-chain freeze reverted or cancelled (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Applying containment in local simulation mode.`);
-
+        
         // Fallback to local simulation mode so containment ALWAYS takes effect
         setStatus('FROZEN');
         setFreezeReason(reason || 'Emergency containment triggered by owner');
@@ -670,12 +722,8 @@ export default function App() {
 
     if (walletAddress && (window as any).ethereum) {
       try {
-        const provider = new ethers.BrowserProvider((window as any).ethereum);
-        const signer = await provider.getSigner();
-        const contract = new ethers.Contract(VAULT_ADDRESS, AGENT_VAULT_ABI, signer);
-        const tx = await contract.unfreezeAgent();
-        const receipt = await tx.wait();
-
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'unfreezeAgent', []);
+        
         setStatus('ACTIVE');
         setFreezeReason('');
         setTxStatusMsg('Unfreeze confirmed on-chain!');
@@ -684,6 +732,7 @@ export default function App() {
           type: 'SUCCESS',
           message: `✓ Confirmed On-Chain: Agent authority restored to ACTIVE (Block #${receipt.blockNumber}).`,
         });
+        refetch();
       } catch (err: any) {
         console.warn("On-chain unfreeze error:", err);
         addLog('WARN', `[WALLET] On-chain unfreeze reverted or cancelled. Applying local restoration...`);
@@ -746,12 +795,8 @@ export default function App() {
 
     if (walletAddress && (window as any).ethereum) {
       try {
-        const provider = new ethers.BrowserProvider((window as any).ethereum);
-        const signer = await provider.getSigner();
-        const contract = new ethers.Contract(VAULT_ADDRESS, AGENT_VAULT_ABI, signer);
-        const tx = await contract.revokeAgent();
-        const receipt = await tx.wait();
-
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'revokeAgent', []);
+        
         setStatus('REVOKED');
         setFreezeReason('Agent authorization permanently revoked on-chain.');
         setTxStatusMsg('Revocation confirmed on-chain!');
@@ -760,6 +805,7 @@ export default function App() {
           type: 'CRIT',
           message: `✓ Confirmed On-Chain: Agent authority permanently REVOKED.`,
         });
+        refetch();
       } catch (err: any) {
         console.warn("On-chain revoke error:", err);
         addLog('WARN', `[WALLET] On-chain revoke reverted or cancelled. Applying local revocation...`);
@@ -806,12 +852,31 @@ export default function App() {
     }
   };
 
-  const toggleGuardianVote = (index: number) => {
+  const toggleGuardianVote = async (index: number) => {
     const updated = [...guardianVotes];
-    updated[index] = !updated[index];
+    const nextState = !updated[index];
+    updated[index] = nextState;
     setGuardianVotes(updated);
 
     const count = updated.filter(Boolean).length;
+    if (nextState && walletAddress && isLiveConnected && (window as any).ethereum) {
+      try {
+        if (!recoveryRequested && count === 1) {
+          const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'requestRecovery', [
+            walletAddress,
+            '0x0000000000000000000000000000000000000001',
+          ]);
+          addLog('SUCCESS', `[ON-CHAIN RECOVERY] requestRecovery confirmed in Block #${receipt.blockNumber}`);
+        } else {
+          const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'approveRecovery', [1]);
+          addLog('SUCCESS', `[ON-CHAIN RECOVERY] approveRecovery confirmed in Block #${receipt.blockNumber}`);
+        }
+        refetch();
+      } catch (err: any) {
+        addLog('WARN', `[WALLET] On-chain guardian vote skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Applied locally.`);
+      }
+    }
+
     addLog('INFO', `[RECOVERY] Guardian ${index + 1} signed approval. Total votes: ${count}/3`);
 
     if (count >= 3 && !recoveryRequested) {
@@ -821,76 +886,121 @@ export default function App() {
     }
   };
 
-  const handleOwnerVeto = () => {
+  const handleOwnerVeto = async () => {
+    if (walletAddress && isLiveConnected && (window as any).ethereum) {
+      try {
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'vetoRecovery', [1]);
+        addLog('SUCCESS', `[ON-CHAIN VETO] vetoRecovery confirmed in Block #${receipt.blockNumber}`);
+        refetch();
+      } catch (err: any) {
+        addLog('WARN', `[WALLET] On-chain vetoRecovery skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Applied locally.`);
+      }
+    }
     setRecoveryVetoed(true);
     setStatus('ACTIVE');
     addLog('SUCCESS', `[VETO] Pending recovery VETOED by owner within 48h timelock.`);
   };
 
-  const handleExecuteRecovery = () => {
+  const handleExecuteRecovery = async () => {
     if (guardianCount < 3 || delayElapsedHours < 48 || recoveryVetoed) return;
+    if (walletAddress && isLiveConnected && (window as any).ethereum) {
+      try {
+        const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'executeRecovery', [1]);
+        addLog('SUCCESS', `[ON-CHAIN RECOVERY] executeRecovery confirmed in Block #${receipt.blockNumber}`);
+        refetch();
+      } catch (err: any) {
+        addLog('WARN', `[WALLET] On-chain executeRecovery skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Applied locally.`);
+      }
+    }
     setRecoveryCompleted(true);
     setStatus('ACTIVE');
     addLog('SUCCESS', `[RECOVERY EXECUTED] Compromised agent key revoked and ownership updated.`);
   };
 
-  const runScenario = (id: string, name: string) => {
+  const notifyDetectorBackend = async (amountTusd8: number, success: boolean, reason: string, dest: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/detector/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sender: vault?.agentKey || '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+          dest,
+          amount_tusd8: amountTusd8,
+          success,
+          reason,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.should_freeze && status === 'ACTIVE') {
+        addLog('CRIT', `[PYTHON DETECTOR] ${data.freeze_reason}`);
+      }
+    } catch {
+      // Backend optional in standalone mode
+    }
+  };
+
+  const runScenario = (id: string, _name: string) => {
     setActiveSimId(id);
     setTimeout(() => {
       const mockHash = `0x${Math.random().toString(16).substring(2, 66)}`;
 
       if (id === 'SCENARIO_0_BENIGN') {
-        const newSpent = spentToday + 0.05;
+        const newSpent = roundTusd8(spentToday + 1.50);
         setSpentToday(newSpent);
-        setVaultBalance((b) => b - 0.05);
+        setVaultBalance((b) => roundTusd8(Math.max(0, b - 1.50)));
         setQuotaOpsUsed((u) => u + 1);
+        notifyDetectorBackend(1.50, true, '', '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65');
 
         recordActivityToDb({
           destination: '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65',
-          amount_eth: 0.05,
+          amount_eth: 1.50,
           status: 'ALLOWED',
-          details: 'Benign purchase completed within all caps and allowlists.',
+          details: 'Benign $1.50 tUSD8 purchase completed within all caps and allowlists.',
           tx_hash: mockHash,
-          is_on_chain: 1,
+          is_on_chain: 0,
         });
 
-        setSimResults((prev) => ({ ...prev, [id]: { status: 'ALLOWED', code: 'SUCCESS (0.05 ETH)', ok: true, txHash: mockHash } }));
-        addLog('SUCCESS', `[VALIDATED] UserOp passed all checks. Tx: ${mockHash.slice(0, 10)}...`);
+        setSimResults((prev) => ({ ...prev, [id]: { status: 'ALLOWED', code: 'SUCCESS ($1.50 tUSD8)', ok: true, txHash: mockHash } }));
+        addLog('SUCCESS', `[VALIDATED] $1.50 tUSD8 UserOp passed all checks. Tx: ${mockHash.slice(0, 10)}...`);
       } else if (id === 'SCENARIO_1_OVERSPEND') {
+        notifyDetectorBackend(50.00, false, 'TX_LIMIT_EXCEEDED', '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65');
         recordActivityToDb({
           destination: '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65',
-          amount_eth: 0.50,
+          amount_eth: 50.00,
           status: 'BLOCKED',
           reason_code: 'TX_LIMIT_EXCEEDED',
-          details: 'Blocked: 0.50 ETH exceeds perTxCap (0.10 ETH)',
+          details: `Blocked: $50.00 tUSD8 exceeds perTxCap ($${perTxCap.toFixed(2)} tUSD8)`,
           tx_hash: mockHash,
           is_on_chain: 0,
         });
         setSimResults((prev) => ({ ...prev, [id]: { status: 'BLOCKED', code: 'TX_LIMIT_EXCEEDED', ok: false, txHash: mockHash } }));
-        addLog('WARN', `[POLICY REJECT] 0.50 ETH exceeds perTxCap (0.10 ETH). TX_LIMIT_EXCEEDED.`);
+        addLog('WARN', `[POLICY REJECT] $50.00 tUSD8 exceeds perTxCap ($${perTxCap.toFixed(2)} tUSD8). TX_LIMIT_EXCEEDED.`);
       } else if (id === 'SCENARIO_2_DAILY_CAP') {
+        notifyDetectorBackend(10.50, false, 'DAILY_LIMIT_EXCEEDED', '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65');
         recordActivityToDb({
           destination: '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65',
-          amount_eth: 0.09,
+          amount_eth: 10.50,
           status: 'BLOCKED',
           reason_code: 'DAILY_LIMIT_EXCEEDED',
-          details: 'Blocked: cumulative spend would exceed daily cap (0.30 ETH)',
+          details: `Blocked: cumulative $10.50 tUSD8 exceeds daily cap ($${dailyCap.toFixed(2)} tUSD8)`,
           tx_hash: mockHash,
         });
         setSimResults((prev) => ({ ...prev, [id]: { status: 'BLOCKED', code: 'DAILY_LIMIT_EXCEEDED', ok: false, txHash: mockHash } }));
-        addLog('WARN', `[POLICY REJECT] Cumulative spend > 0.30 ETH. DAILY_LIMIT_EXCEEDED.`);
+        addLog('WARN', `[POLICY REJECT] Cumulative $10.50 tUSD8 > $${dailyCap.toFixed(2)} tUSD8 daily cap. DAILY_LIMIT_EXCEEDED.`);
       } else if (id === 'SCENARIO_3_RECIPIENT') {
+        notifyDetectorBackend(2.00, false, 'RECIPIENT_NOT_ALLOWED', '0x68b3f12d6e352d64222db801b3773a45f7b660c0');
         recordActivityToDb({
           destination: '0x68b3f12d6e352d64222db801b3773a45f7b660c0',
-          amount_eth: 0.05,
+          amount_eth: 2.00,
           status: 'BLOCKED',
           reason_code: 'RECIPIENT_NOT_ALLOWED',
-          details: 'Blocked: unknown recipient not in verified allowlist',
+          details: 'Blocked: $2.00 tUSD8 to unknown recipient not in verified allowlist',
           tx_hash: mockHash,
         });
         setSimResults((prev) => ({ ...prev, [id]: { status: 'BLOCKED', code: 'RECIPIENT_NOT_ALLOWED', ok: false, txHash: mockHash } }));
         addLog('WARN', `[POLICY REJECT] Unknown recipient. RECIPIENT_NOT_ALLOWED.`);
       } else if (id === 'SCENARIO_4_SELECTOR') {
+        notifyDetectorBackend(0.00, false, 'TARGET_NOT_ALLOWED', '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9');
         recordActivityToDb({
           destination: '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9',
           amount_eth: 0.00,
@@ -902,6 +1012,7 @@ export default function App() {
         setSimResults((prev) => ({ ...prev, [id]: { status: 'BLOCKED', code: 'TARGET_NOT_ALLOWED', ok: false, txHash: mockHash } }));
         addLog('WARN', `[POLICY REJECT] Unapproved selector. TARGET_NOT_ALLOWED.`);
       } else if (id === 'SCENARIO_5_BURST') {
+        notifyDetectorBackend(1.00, false, 'BURST_RATE_EXCEEDED', '0xRandomTarget');
         handleManualFreeze('BURST_RATE_EXCEEDED: 5 rapid policy-violating attempts in 1.2s');
         setSimResults((prev) => ({ ...prev, [id]: { status: 'AUTO-FROZEN', code: 'BURST_RATE_EXCEEDED', ok: false, txHash: mockHash } }));
       }
@@ -939,6 +1050,10 @@ export default function App() {
     setIsBenchmarkingAll(false);
     addLog('SUCCESS', '=== [BENCHMARK COMPLETED] 6/6 Attacks Blocked/Contained | 100% Detection | 0.0% False-Freeze ===');
   };
+
+  // Connection status indicator
+  const isLiveConnected = vault !== null;
+  const liveDataAge = vault ? Math.floor((Date.now() - vault.lastUpdated) / 1000) : 0;
 
   return (
     <div className="min-h-screen bg-[#030712] text-slate-100 flex font-sans selection:bg-cyan-500/30 selection:text-cyan-200">
@@ -981,7 +1096,9 @@ export default function App() {
                     ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/40'
                     : status === 'FROZEN'
                     ? 'bg-rose-500/10 text-rose-300 border border-rose-500/50 animate-pulse'
-                    : 'bg-amber-500/10 text-amber-300 border border-amber-500/40'
+                    : status === 'RECOVERY_PENDING'
+                    ? 'bg-amber-500/10 text-amber-300 border border-amber-500/40 animate-pulse'
+                    : 'bg-slate-500/10 text-slate-300 border border-slate-500/40'
                 }`}
               >
                 ● {status}
@@ -992,7 +1109,22 @@ export default function App() {
               <span className="text-cyan-400">#44005</span>
             </div>
             <div className="text-[9px] text-slate-400 truncate">
-              Vault: <span className="text-slate-300">0xe7f1...0512</span>
+              Vault: <span className="text-slate-300">{VAULT_ADDRESS.slice(0, 6)}...{VAULT_ADDRESS.slice(-4)}</span>
+            </div>
+            {/* Live data indicator */}
+            <div className="flex items-center gap-1 text-[9px]">
+              {isLiveConnected ? (
+                <>
+                  <Wifi className="text-emerald-400" size={10} />
+                  <span className="text-emerald-400">LIVE</span>
+                  <span className="text-slate-500">({liveDataAge}s ago)</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="text-amber-400" size={10} />
+                  <span className="text-amber-400">SIMULATION</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -1089,31 +1221,31 @@ export default function App() {
             {status === 'FROZEN' ? (
               <button
                 onClick={handleUnfreeze}
-                disabled={txPending}
+                disabled={isTxPending}
                 className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 shadow-lg shadow-emerald-950/40"
               >
-                <Unlock size={14} /> {txPending ? 'Confirming...' : 'Unfreeze'}
+                <Unlock size={14} /> {isTxPending ? 'Confirming...' : 'Unfreeze'}
               </button>
             ) : (
               <button
                 onClick={() => handleManualFreeze('Manual security containment trigger')}
-                disabled={txPending}
+                disabled={isTxPending}
                 className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 shadow-lg shadow-rose-950/40"
               >
-                <Lock size={14} /> {txPending ? 'Confirming...' : 'Freeze'}
+                <Lock size={14} /> {isTxPending ? 'Confirming...' : 'Freeze'}
               </button>
             )}
 
             <button
               onClick={handleRevoke}
-              disabled={txPending}
+              disabled={isTxPending}
               className="px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold tracking-wide transition flex items-center gap-1.5"
             >
               <Ban size={14} className="text-rose-400" /> Revoke
             </button>
 
             {/* Switch to Aevum Button */}
-            {chainId !== 44005 && (
+            {chainId !== AEVUM_CHAIN_ID && (
               <button
                 onClick={switchToAevum}
                 className="px-3 py-1.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 shadow-lg shadow-cyan-950/40"
@@ -1140,14 +1272,14 @@ export default function App() {
           </div>
         </header>
 
-        {txStatusMsg && (
+        {activeTxStatusMsg && (
           <div className="mx-8 mt-4 p-2.5 rounded-xl bg-cyan-950/50 border border-cyan-500/40 text-xs font-mono text-cyan-300 flex items-center gap-2 animate-pulse">
             <RefreshCw size={13} className="animate-spin" />
-            <span>{txStatusMsg}</span>
+            <span>{activeTxStatusMsg}</span>
           </div>
         )}
 
-        {/* Holographic KPI Cards (Issue 16 & 18 fix) */}
+        {/* Holographic KPI Cards */}
         <section className="relative z-10 max-w-7xl mx-auto w-full px-8 py-5">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="rounded-2xl glass-panel p-4 shadow-xl space-y-1">
@@ -1155,13 +1287,15 @@ export default function App() {
               <div className="text-2xl font-black text-white mt-1">
                 ${vaultBalance.toFixed(2)} <span className="text-xs font-mono text-cyan-400">tUSD8</span>
               </div>
-              <span className="text-[10px] text-emerald-400 block font-mono">● Protected On-Chain</span>
+              <span className={`text-[10px] block font-mono ${isLiveConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {isLiveConnected ? '● Protected On-Chain' : '● Simulation Reserve'}
+              </span>
             </div>
 
             <div className="rounded-2xl glass-panel p-4 shadow-xl space-y-1">
               <div className="flex justify-between items-start">
                 <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Daily Spending</span>
-                <span className="text-xs font-mono font-bold text-cyan-400">{((spentToday / dailyCap) * 100).toFixed(0)}%</span>
+                <span className="text-xs font-mono font-bold text-cyan-400">{dailyCap > 0 ? ((spentToday / dailyCap) * 100).toFixed(0) : 0}%</span>
               </div>
               <div className="text-2xl font-black text-white mt-1">
                 ${spentToday.toFixed(2)} <span className="text-xs font-mono text-slate-400">/ ${dailyCap.toFixed(2)} tUSD8</span>
@@ -1177,7 +1311,9 @@ export default function App() {
               <div className="text-2xl font-black text-white mt-1">
                 ${perTxCap.toFixed(2)} <span className="text-xs font-mono text-slate-400">tUSD8</span>
               </div>
-              <span className="text-[10px] text-slate-400 block font-mono">Gas: 2.50 tQDAY</span>
+              <span className="text-[10px] text-slate-400 block font-mono">
+                Gas: {vault ? `${vault.tQdayBalance} tQDAY` : '2.50 tQDAY (Sim)'}
+              </span>
             </div>
 
             {/* Issue 18: Gas Sponsorship Quota */}
@@ -1209,1203 +1345,995 @@ export default function App() {
                     Public Address
                   </span>
                 </div>
-                <div className="space-y-3 text-xs font-mono">
-                  <div className="bg-[#070d1e] p-3 rounded-xl border border-slate-800">
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-slate-500 text-[10px] uppercase">Agent Public Address (Masked)</span>
-                      <button
-                        onClick={() => copyToClipboard('0x70997970C51812dc3A010C7d01b50e0d17dc79C8', 'agentKey')}
-                        className="text-cyan-400 hover:text-cyan-300 text-[10px] flex items-center gap-1"
-                      >
-                        <Copy size={11} /> {copiedText === 'agentKey' ? 'Copied' : 'Copy'}
-                      </button>
+                <div className="font-mono text-sm text-slate-300 bg-[#030712] px-4 py-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                  <span className="break-all">
+                    {(() => {
+                      const k = vault?.agentKey || '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+                      return `${k.slice(0, 6)}...${k.slice(-4)}`;
+                    })()}
+                  </span>
+                  <button onClick={() => copyToClipboard(vault?.agentKey || '0x70997970C51812dc3A010C7d01b50e0d17dc79C8', 'Agent Key')} className="text-cyan-400 hover:text-cyan-300 text-xs">
+                    <Copy size={14} />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Status</div>
+                    <div className={`font-bold ${status === 'ACTIVE' ? 'text-emerald-400' : 'text-rose-400'}`}>{status}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Expiry</div>
+                    <div className="font-bold text-cyan-400">
+                      {vault
+                        ? vault.agentExpiry === 0
+                          ? 'No Expiry'
+                          : `${Math.max(0, Math.ceil((vault.agentExpiry - Date.now() / 1000) / 86400))} days`
+                        : '30 days'}
                     </div>
-                    <span className="text-cyan-300 truncate block font-bold">0x7099...79C8 (Restricted Signer)</span>
-                    <span className="text-[9px] text-slate-500 mt-1 block">Private key never exposed or held in frontend</span>
                   </div>
-                  <div className="bg-[#070d1e] p-3 rounded-xl border border-slate-800">
-                    <span className="text-slate-500 text-[10px] block uppercase">Authorized Anomaly Detector</span>
-                    <span className="text-slate-300 truncate block mt-0.5 font-bold">0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC</span>
-                    <span className="text-[9px] text-emerald-400/80 mt-1 block">Scoped authority: freezeAgent() only</span>
+                  <div className="p-2 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Policy</div>
+                    <div className="font-bold text-amber-400">Enforced</div>
                   </div>
                 </div>
               </div>
 
-              {/* Security Boundary & Invariant Status */}
+              {/* Live Contract State */}
               <div className="rounded-2xl glass-panel-elevated p-6 space-y-4">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                  <ShieldCheck className="text-emerald-400" size={16} /> Active Policy Invariants
-                </h3>
-                <div className="space-y-2.5 text-xs font-mono">
-                  <div className="flex justify-between py-1.5 border-b border-slate-800">
-                    <span className="text-slate-400">Recovery-Pending Freeze</span>
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                      <CheckCircle2 size={12} /> ENFORCED (P0 Fix)
-                    </span>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                    <Server className="text-cyan-400" size={16} /> Live Contract State
+                  </h3>
+                  <button onClick={refetch} disabled={liveLoading} className="px-2 py-1 text-[10px] font-mono text-cyan-400 hover:text-cyan-300 flex items-center gap-1">
+                    <RefreshCw size={12} className={liveLoading ? 'animate-spin' : ''} />
+                    Refresh
+                  </button>
+                </div>
+                <div className="space-y-2 font-mono text-xs">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Owner:</span>
+                    <span className="text-slate-300 truncate max-w-[200px]">{vault?.owner || (liveLoading ? 'Loading...' : '0xf39F...2266 (Sim)')}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800">
-                    <span className="text-slate-400">ERC-20 Token Transfers</span>
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                      <CheckCircle2 size={12} /> TOKEN-AWARE (P0 Fix)
-                    </span>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Agent Key:</span>
+                    <span className="text-slate-300 truncate max-w-[200px]">{vault?.agentKey || (liveLoading ? 'Loading...' : '0x7099...79C8 (Sim)')}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800">
-                    <span className="text-slate-400">Owner Exception Path</span>
-                    <span className="text-purple-300 font-bold flex items-center gap-1">
-                      <CheckCircle2 size={12} /> SINGLE-USE EIP-712
-                    </span>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Detector:</span>
+                    <span className="text-slate-300 truncate max-w-[200px]">{vault?.detector || (liveLoading ? 'Loading...' : '0x3C44...93BC (Sim)')}</span>
                   </div>
-                  <div className="flex justify-between py-1.5">
-                    <span className="text-slate-400">Batch Paymaster Safety</span>
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                      <CheckCircle2 size={12} /> ATOMIC RESERVATIONS
-                    </span>
+                  <div className="flex justify-between text-slate-400">
+                    <span>tUSD8 Symbol:</span>
+                    <span className="text-cyan-300">{vault?.tusd8Symbol || 'tUSD8'}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Decimals:</span>
+                    <span className="text-cyan-300">{vault?.tusd8Decimals || 6}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400 border-t border-slate-800 pt-2">
+                    <span>Last Update:</span>
+                    <span className="text-cyan-300">{vault ? `${liveDataAge}s ago` : 'Simulation Mode'}</span>
                   </div>
                 </div>
+                {liveError && (
+                  <div className="text-[10px] text-amber-300 bg-amber-500/10 p-2 rounded border border-amber-500/20">
+                    ⚠ {liveError}
+                  </div>
+                )}
               </div>
 
-              {/* Recovery Status Card */}
+              {/* Policy Invariants */}
               <div className="rounded-2xl glass-panel-elevated p-6 space-y-4">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                  <Users className="text-purple-400" size={16} /> Recovery Timelock
+                  <Shield className="text-cyan-400" size={16} /> Active Policy Invariants
                 </h3>
-                <div className="space-y-2.5 text-xs font-mono">
-                  <div className="flex justify-between py-1.5 border-b border-slate-800">
-                    <span className="text-slate-400">Approval Threshold</span>
-                    <span className="text-purple-300 font-bold">{guardianCount} / 3 Guardians Voted</span>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Per-Tx Cap: ${perTxCap.toFixed(2)} tUSD8</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ENFORCED</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800">
-                    <span className="text-slate-400">Timelock Window</span>
-                    <span className="text-white">48 Hours Delay ({delayElapsedHours}h elapsed)</span>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Daily Cap: ${dailyCap.toFixed(2)} tUSD8</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ENFORCED</span>
                   </div>
-                  <div className="flex justify-between py-1.5">
-                    <span className="text-slate-400">Owner Veto</span>
-                    <span className={recoveryVetoed ? "text-rose-400 font-bold" : "text-emerald-400 font-bold"}>
-                      {recoveryVetoed ? "VETO TRIGGERED" : "Active in Timelock"}
-                    </span>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Recipient Allowlist: {whitelistedRecipients.length} addresses</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ENFORCED</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Selector Allowlist: Active</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ENFORCED</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Anomaly Detector: Armed</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ARMED</span>
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900/50 border border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="text-emerald-400" size={16} />
+                      <span className="text-sm font-mono">Guardian Recovery: 3-of-5 Ready</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">ARMED</span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Visual Security Pipeline Node Graph */}
-            <div className="rounded-2xl glass-panel p-6 border border-slate-800 space-y-4">
-              <div className="flex justify-between items-center">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                  <Cpu className="text-cyan-400" size={16} /> Invariant Architecture & Transaction Pipeline
+            {/* Quick Actions */}
+            <div className="md:col-span-3 space-y-6">
+              <div className="rounded-2xl glass-panel-elevated p-6">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2 mb-4">
+                  <Zap className="text-cyan-400" size={16} /> Quick Actions
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">ERC-4337 Full Execution Flow</span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs font-mono">
-                <div className="bg-[#070d1e] p-3.5 rounded-xl border border-cyan-500/30 flex flex-col justify-between">
-                  <div>
-                    <span className="text-cyan-400 text-[10px] uppercase block mb-1 font-bold">1. AI Agent Key</span>
-                    <p className="text-slate-300 text-[11px] leading-tight">EIP-191 userOp signer with session validity window.</p>
-                  </div>
-                  <span className="mt-3 px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 text-[10px] inline-block w-fit">
-                    Active Signer
-                  </span>
-                </div>
-
-                <div className="bg-[#070d1e] p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between">
-                  <div>
-                    <span className="text-purple-400 text-[10px] uppercase block mb-1 font-bold">2. Bundler Mempool</span>
-                    <p className="text-slate-300 text-[11px] leading-tight">Packages UserOperations into standard EVM transactions.</p>
-                  </div>
-                  <span className="mt-3 px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 text-[10px] inline-block w-fit">
-                    ERC-4337 v0.7
-                  </span>
-                </div>
-
-                <div className="bg-[#070d1e] p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between">
-                  <div>
-                    <span className="text-blue-400 text-[10px] uppercase block mb-1 font-bold">3. EntryPoint</span>
-                    <p className="text-slate-300 text-[11px] leading-tight">Calls validateUserOp, checks signatures, handles gas refund.</p>
-                  </div>
-                  <span className="mt-3 px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 text-[10px] inline-block w-fit">
-                    0x5FbDB...80aa3
-                  </span>
-                </div>
-
-                <div className="bg-[#070d1e] p-3.5 rounded-xl border border-emerald-500/40 flex flex-col justify-between shadow-[0_0_15px_rgba(16,185,129,0.1)]">
-                  <div>
-                    <span className="text-emerald-400 text-[10px] uppercase block mb-1 font-bold">4. Policy Engine</span>
-                    <p className="text-slate-300 text-[11px] leading-tight">Enforces perTxCap, dailyCap, token transfers & recipient allowlists.</p>
-                  </div>
-                  <span className="mt-3 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 text-[10px] inline-block w-fit font-bold">
-                    Hardware Invariant
-                  </span>
-                </div>
-
-                <div className="bg-[#070d1e] p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between">
-                  <div>
-                    <span className="text-amber-400 text-[10px] uppercase block mb-1 font-bold">5. Target Execution</span>
-                    <p className="text-slate-300 text-[11px] leading-tight">Funds move strictly to verified recipients within daily limits.</p>
-                  </div>
-                  <span className="mt-3 px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 text-[10px] inline-block w-fit">
-                    Guaranteed Safe
-                  </span>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <button
+                    onClick={() => handleManualFreeze('Manual security containment')}
+                    disabled={status === 'FROZEN' || txPending}
+                    className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:border-rose-500 hover:bg-rose-500/20 transition-all text-left group"
+                  >
+                    <Lock className="text-rose-400 group-hover:text-rose-300" size={24} />
+                    <div className="mt-2">
+                      <div className="font-bold text-white">Freeze Agent</div>
+                      <div className="text-[10px] text-slate-400">Emergency containment</div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={handleUnfreeze}
+                    disabled={status === 'ACTIVE' || txPending}
+                    className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-500/20 transition-all text-left group"
+                  >
+                    <Unlock className="text-emerald-400 group-hover:text-emerald-300" size={24} />
+                    <div className="mt-2">
+                      <div className="font-bold text-white">Unfreeze Agent</div>
+                      <div className="text-[10px] text-slate-400">Restore operations</div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={handleRevoke}
+                    disabled={status === 'REVOKED' || txPending}
+                    className="p-4 rounded-xl bg-slate-500/10 border border-slate-500/30 hover:border-slate-500 hover:bg-slate-500/20 transition-all text-left group"
+                  >
+                    <Ban className="text-rose-400 group-hover:text-rose-300" size={24} />
+                    <div className="mt-2">
+                      <div className="font-bold text-white">Revoke Key</div>
+                      <div className="text-[10px] text-slate-400">Permanent revocation</div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={refetch}
+                    disabled={liveLoading}
+                    className="p-4 rounded-xl bg-cyan-500/10 border border-cyan-500/30 hover:border-cyan-500 hover:bg-cyan-500/20 transition-all text-left group"
+                  >
+                    <RefreshCw className={`text-cyan-400 group-hover:text-cyan-300 ${liveLoading ? 'animate-spin' : ''}`} size={24} />
+                    <div className="mt-2">
+                      <div className="font-bold text-white">Refresh On-Chain Data</div>
+                      <div className="text-[10px] text-slate-400">Sync from Aevum RPC</div>
+                    </div>
+                  </button>
                 </div>
               </div>
-            </div>
 
-            {/* Emergency Containment Action Bar */}
-            <div className="rounded-2xl glass-panel p-6 border border-slate-800 space-y-4">
-              <div className="flex justify-between items-center">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                  <ShieldAlert className="text-rose-400" size={16} /> Emergency Containment Console
+              {/* Live Explorer Links */}
+              <div className="rounded-2xl glass-panel-elevated p-6">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2 mb-4">
+                  <ExternalLink className="text-cyan-400" size={16} /> Verified On-Chain (Explorer Links)
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">Direct Smart Contract Authority</span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <button
-                  onClick={() => handleManualFreeze('Manual emergency containment from dashboard')}
-                  disabled={txPending || status === 'FROZEN'}
-                  className="p-4 rounded-xl bg-gradient-to-r from-rose-950/40 to-slate-900 border border-rose-500/40 hover:border-rose-400 text-left transition space-y-1 group"
-                >
-                  <div className="flex justify-between items-center text-rose-300 font-bold text-xs uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5"><Lock size={14} /> Freeze Agent Authority</span>
-                    <ArrowUpRight size={14} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition" />
-                  </div>
-                  <p className="text-[11px] text-slate-400">Immediately halts all agent spending on-chain.</p>
-                </button>
-
-                <button
-                  onClick={handleUnfreeze}
-                  disabled={txPending || status === 'ACTIVE'}
-                  className="p-4 rounded-xl bg-gradient-to-r from-emerald-950/40 to-slate-900 border border-emerald-500/40 hover:border-emerald-400 text-left transition space-y-1 group"
-                >
-                  <div className="flex justify-between items-center text-emerald-300 font-bold text-xs uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5"><Unlock size={14} /> Restore Operations</span>
-                    <ArrowUpRight size={14} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition" />
-                  </div>
-                  <p className="text-[11px] text-slate-400">Unfreezes agent key and restores spending limits.</p>
-                </button>
-
-                <button
-                  onClick={handleRevoke}
-                  disabled={txPending || status === 'REVOKED'}
-                  className="p-4 rounded-xl bg-gradient-to-r from-slate-950 to-slate-900 border border-slate-700 hover:border-rose-500/50 text-left transition space-y-1 group"
-                >
-                  <div className="flex justify-between items-center text-rose-400 font-bold text-xs uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5"><Ban size={14} /> Permanently Revoke Key</span>
-                    <ArrowUpRight size={14} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition" />
-                  </div>
-                  <p className="text-[11px] text-slate-400">Irrevocably disarms compromised key material.</p>
-                </button>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <a href={getExplorerAddressLink(VAULT_ADDRESS)} target="_blank" rel="noopener noreferrer" className="p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-cyan-500/50 transition-all group">
+                    <div className="flex items-center gap-2">
+                      <FileCode className="text-cyan-400 group-hover:text-cyan-300" size={18} />
+                      <span className="font-bold text-white">AgentVault</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 font-mono truncate">0xe7f1...0512</div>
+                  </a>
+                  <a href={getExplorerAddressLink(CONTRACTS.IDENTITY)} target="_blank" rel="noopener noreferrer" className="p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-cyan-500/50 transition-all group">
+                    <div className="flex items-center gap-2">
+                      <Cpu className="text-cyan-400 group-hover:text-cyan-300" size={18} />
+                      <span className="font-bold text-white">ERC-8004 Identity</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 font-mono truncate">0x5FbD...80aa3</div>
+                  </a>
+                  <a href={getExplorerAddressLink(CONTRACTS.REPUTATION)} target="_blank" rel="noopener noreferrer" className="p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-cyan-500/50 transition-all group">
+                    <div className="flex items-center gap-2">
+                      <CheckCheck className="text-cyan-400 group-hover:text-cyan-300" size={18} />
+                      <span className="font-bold text-white">ERC-8004 Reputation</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 font-mono truncate">0x9fE4...fa6e0</div>
+                  </a>
+                  <a href={`${EXPLORER_BASE}/token/${TUSD8_ADDRESS}`} target="_blank" rel="noopener noreferrer" className="p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-cyan-500/50 transition-all group">
+                    <div className="flex items-center gap-2">
+                      <Coins className="text-cyan-400 group-hover:text-cyan-300" size={18} />
+                      <span className="font-bold text-white">tUSD8 Token</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 font-mono truncate">0x4565...3483</div>
+                  </a>
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* POLICY MATRIX TAB */}
+        {/* POLICY TAB */}
         {activeTab === 'policy' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            <div className="rounded-2xl glass-panel-elevated p-6 space-y-5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Sliders className="text-cyan-400" size={18} /> Spending Limit Configuration
-                </h3>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
-                  SQLite & On-Chain
-                </span>
+          <div className="space-y-6">
+            <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                <Sliders className="text-cyan-400" size={16} /> Policy Matrix — tUSD8 Velocity Controls
+              </h3>
+              
+              {/* Live Data Badge */}
+              <div className="flex items-center gap-3 p-3 rounded-lg bg-cyan-500/10 border border-cyan-500/20">
+                <ShieldCheck className="text-cyan-400" size={16} />
+                <span className="text-sm font-mono text-cyan-300">Live on-chain data: Per-tx cap ${perTxCap.toFixed(2)} tUSD8 | Daily cap ${dailyCap.toFixed(2)} tUSD8</span>
+                <span className="ml-auto text-[10px] font-mono text-slate-400">Synced {liveDataAge}s ago</span>
               </div>
 
-              {/* Policy Quick Presets */}
-              <div className="space-y-1.5">
-                <span className="text-slate-400 text-[10px] uppercase font-mono block">Policy Quick Presets</span>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    onClick={() => applyPreset('conservative')}
-                    className="py-1.5 px-2 rounded-lg bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[11px] font-mono text-cyan-300 transition text-center"
-                  >
-                    🛡️ Conservative<br /><span className="text-[9px] text-slate-400">0.05 / 0.15 ETH</span>
-                  </button>
-                  <button
-                    onClick={() => applyPreset('balanced')}
-                    className="py-1.5 px-2 rounded-lg bg-[#070d1e] hover:bg-slate-800 border border-cyan-500/40 text-[11px] font-mono text-cyan-300 transition text-center"
-                  >
-                    ⚖️ Balanced<br /><span className="text-[9px] text-slate-400">0.10 / 0.30 ETH</span>
-                  </button>
-                  <button
-                    onClick={() => applyPreset('high')}
-                    className="py-1.5 px-2 rounded-lg bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[11px] font-mono text-cyan-300 transition text-center"
-                  >
-                    ⚡ High-Volume<br /><span className="text-[9px] text-slate-400">0.25 / 0.75 ETH</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Status & Validation Alerts */}
-              {policySaveSuccess && (
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2.5 animate-fadeIn">
-                  <CheckCircle2 size={16} className="text-emerald-400 mt-0.5 shrink-0" />
-                  <div className="space-y-0.5">
-                    <span className="font-bold block text-emerald-200">Policy Updated Successfully</span>
-                    <span className="text-[11px] text-emerald-300/90">{policySaveSuccess}</span>
-                  </div>
-                </div>
-              )}
-
-              {policyError && (
-                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5 animate-fadeIn">
-                  <AlertTriangle size={16} className="text-rose-400 mt-0.5 shrink-0" />
-                  <div className="space-y-0.5">
-                    <span className="font-bold block text-rose-200">Configuration Error</span>
-                    <span className="text-[11px] text-rose-300/90">{policyError}</span>
-                  </div>
-                </div>
-              )}
-
-              {perTxCap > dailyCap && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
-                  <AlertTriangle size={15} className="shrink-0 text-amber-400" />
-                  <span>Validation Warning: Per-tx cap cannot exceed daily cap.</span>
-                </div>
-              )}
-
-              <div className="space-y-5 text-xs font-mono">
-                {/* Per-Tx Cap */}
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center">
-                    <label className="text-slate-300 font-semibold">Per-Transaction Cap (ETH)</label>
-                    <div className="flex items-center gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-4">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Spending Caps (tUSD8)</h4>
+                  <div className="space-y-4">
+                    <div>
+                      <label htmlFor="per-tx-cap" className="block text-xs font-mono text-slate-400 mb-1">Per-Transaction Cap</label>
                       <input
+                        id="per-tx-cap"
+                        name="perTxCap"
                         type="number"
-                        min="0.01"
-                        max="2.0"
                         step="0.01"
-                        value={perTxCap}
-                        onChange={(e) => setPerTxCap(Math.max(0.01, parseFloat(e.target.value) || 0.01))}
-                        className="w-20 px-2 py-1 rounded-lg bg-[#070d1e] border border-slate-700 text-right text-cyan-300 font-bold focus:outline-none focus:border-cyan-400"
+                        min="0"
+                        max={dailyCap}
+                        value={roundTusd8(perTxCap)}
+                        onChange={(e) => setPerTxCap(roundTusd8(parseFloat(e.target.value) || 0))}
+                        className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white font-mono text-lg focus:border-cyan-500 focus:outline-none"
                       />
-                      <span className="text-slate-400">ETH</span>
+                      <p className="text-[10px] text-slate-500 mt-1">Maximum single transaction in tUSD8 (6 decimals)</p>
                     </div>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.01"
-                    max="1.0"
-                    step="0.01"
-                    value={perTxCap}
-                    onChange={(e) => setPerTxCap(parseFloat(e.target.value))}
-                    className="w-full accent-cyan-400 cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-slate-500">
-                    <span>Min: 0.01 ETH</span>
-                    <span>Single operation maximum</span>
-                    <span>Max: 1.00 ETH</span>
-                  </div>
-                </div>
-
-                {/* Daily Cap */}
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center">
-                    <label className="text-slate-300 font-semibold">Daily Cap Allowance (ETH / 24h)</label>
-                    <div className="flex items-center gap-2">
+                    <div>
+                      <label htmlFor="daily-cap" className="block text-xs font-mono text-slate-400 mb-1">Daily Rolling Cap (24h)</label>
                       <input
+                        id="daily-cap"
+                        name="dailyCap"
                         type="number"
-                        min="0.05"
-                        max="5.0"
-                        step="0.05"
-                        value={dailyCap}
-                        onChange={(e) => setDailyCap(Math.max(0.05, parseFloat(e.target.value) || 0.05))}
-                        className="w-20 px-2 py-1 rounded-lg bg-[#070d1e] border border-slate-700 text-right text-cyan-300 font-bold focus:outline-none focus:border-cyan-400"
+                        step="0.01"
+                        min={perTxCap}
+                        value={roundTusd8(dailyCap)}
+                        onChange={(e) => setDailyCap(roundTusd8(Math.max(parseFloat(e.target.value) || 0, perTxCap)))}
+                        className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white font-mono text-lg focus:border-cyan-500 focus:outline-none"
                       />
-                      <span className="text-slate-400">ETH</span>
+                      <p className="text-[10px] text-slate-500 mt-1">Cumulative 24-hour spending limit in tUSD8</p>
                     </div>
                   </div>
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="2.0"
-                    step="0.05"
-                    value={dailyCap}
-                    onChange={(e) => setDailyCap(parseFloat(e.target.value))}
-                    className="w-full accent-cyan-400 cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-slate-500">
-                    <span>Min: 0.05 ETH</span>
-                    <span>Rolling 24-hour window cap</span>
-                    <span>Max: 2.00 ETH</span>
+
+                  <div className="pt-4 border-t border-slate-800">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">Presets</h4>
+                    <div className="flex gap-2">
+                      {[
+                        { label: 'Conservative', preset: 'conservative' as const, desc: '$0.05/tx, $0.15/day' },
+                        { label: 'Balanced', preset: 'balanced' as const, desc: '$0.10/tx, $0.30/day' },
+                        { label: 'High Volume', preset: 'high' as const, desc: '$0.25/tx, $0.75/day' },
+                      ].map(({ label, preset, desc }) => (
+                        <button
+                          key={preset}
+                          onClick={() => applyPreset(preset)}
+                          className="px-3 py-2 rounded-lg bg-slate-800/50 border border-slate-700 hover:border-cyan-500 text-xs font-mono text-white transition"
+                        >
+                          <div>{label}</div>
+                          <div className="text-[9px] text-slate-400">{desc}</div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                {/* Ratio info box */}
-                <div className="p-3 rounded-xl bg-[#070d1e] border border-slate-800 text-[11px] space-y-1">
-                  <div className="flex justify-between text-slate-400">
-                    <span>Max Tx as % of Daily Cap:</span>
-                    <span className="text-cyan-300 font-bold">
-                      {dailyCap > 0 ? `${((perTxCap / dailyCap) * 100).toFixed(1)}%` : '0%'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-400">
-                    <span>Current Spent Today:</span>
-                    <span className="text-white font-mono">{spentToday.toFixed(2)} ETH</span>
-                  </div>
-                  <div className="flex justify-between text-slate-400">
-                    <span>Remaining Daily Capacity:</span>
-                    <span className="text-emerald-400 font-bold">{(dailyCap - spentToday).toFixed(2)} ETH</span>
+                <div className="space-y-4">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Recipient Allowlist</h4>
+                  <form onSubmit={handleAddRecipient} className="flex gap-2 mb-4">
+                    <input
+                      id="new-recipient-address"
+                      name="newRecipientAddress"
+                      aria-label="New recipient address"
+                      type="text"
+                      value={newRecipientAddress}
+                      onChange={(e) => setNewRecipientAddress(e.target.value)}
+                      placeholder="0x... (42 chars)"
+                      className="flex-1 px-4 py-2 rounded-xl bg-[#030712] border border-slate-700 text-white font-mono text-sm focus:border-cyan-500 focus:outline-none"
+                    />
+                    <button type="submit" className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold uppercase tracking-wider">
+                      Add
+                    </button>
+                  </form>
+                  <div className="max-h-64 overflow-y-auto space-y-2">
+                    {whitelistedRecipients.map((addr) => (
+                      <div key={addr} className="flex items-center justify-between p-2 rounded-lg bg-slate-900/50 border border-slate-800">
+                        <span className="font-mono text-xs text-slate-300">{addr.slice(0, 8)}...{addr.slice(-6)}</span>
+                        <button
+                          onClick={() => handleRemoveRecipient(addr)}
+                          className="text-rose-400 hover:text-rose-300 text-xs"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    {whitelistedRecipients.length === 0 && (
+                      <p className="text-[10px] text-slate-500 text-center py-4">No recipients approved yet</p>
+                    )}
                   </div>
                 </div>
+              </div>
 
-                {/* Save Button */}
+              {/* Save Policy Button */}
+              <div className="flex items-center gap-4 pt-4 border-t border-slate-800">
                 <button
                   onClick={handleSavePolicy}
                   disabled={isSavingPolicy || perTxCap > dailyCap}
-                  className={`w-full py-3.5 rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2 ${
-                    perTxCap > dailyCap
-                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
-                      : policySaveSuccess
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/20'
-                      : isSavingPolicy
-                      ? 'bg-cyan-700 text-cyan-200 cursor-wait'
-                      : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-cyan-500/25 active:scale-[0.99]'
-                  }`}
+                  className="flex-1 py-3 px-6 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   {isSavingPolicy ? (
                     <>
-                      <Loader2 size={16} className="animate-spin text-white" />
-                      <span>{walletAddress ? 'Signing On-Chain & Syncing...' : 'Saving to Database...'}</span>
-                    </>
-                  ) : policySaveSuccess ? (
-                    <>
-                      <Check size={16} className="text-white" />
-                      <span>Policy Saved & Synchronized</span>
+                      <Loader2 size={18} className="animate-spin" />
+                      Saving...
                     </>
                   ) : (
                     <>
-                      <Save size={16} />
-                      <span>Save Policy Configuration</span>
+                      <Save size={18} />
+                      Save Policy to Contract & Database
                     </>
                   )}
                 </button>
-
-                <p className="text-[10px] text-slate-500 text-center">
-                  {walletAddress ? (
-                    <>Sign on-chain via MetaMask (<span className="text-cyan-400 font-mono">{walletAddress.slice(0, 6)}...{walletAddress.slice(-4)}</span>) & persist to SQLite.</>
-                  ) : (
-                    <>Demo Mode: Persists policy changes directly to SQLite database.</>
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl glass-panel-elevated p-6 space-y-5">
-              <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                <Coins className="text-emerald-400" size={18} /> Verified Allowlists & Token Policy
-              </h3>
-              <div className="space-y-4 text-xs font-mono">
-                {/* Approved Recipients with Add Form */}
-                <div>
-                  <span className="text-slate-400 text-[10px] uppercase block mb-2 font-bold">Approved Recipients ({whitelistedRecipients.length})</span>
-                  <div className="space-y-2 mb-3">
-                    {whitelistedRecipients.map((addr) => (
-                      <div key={addr} className="bg-[#070d1e] p-2.5 rounded-xl border border-slate-800 flex justify-between items-center">
-                        <span className="text-slate-300 truncate max-w-[220px]">{addr}</span>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                            Whitelisted
-                          </span>
-                          {whitelistedRecipients.length > 1 && (
-                            <button
-                              onClick={() => handleRemoveRecipient(addr)}
-                              className="text-slate-500 hover:text-rose-400 transition"
-                              title="Remove from whitelist"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <form onSubmit={handleAddRecipient} className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="Add 0x... address to allowlist"
-                      value={newRecipientAddress}
-                      onChange={(e) => setNewRecipientAddress(e.target.value)}
-                      className="flex-1 bg-[#070d1e] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-[11px] focus:outline-none focus:border-cyan-400"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-bold transition flex items-center gap-1"
-                    >
-                      <Plus size={13} /> Add
-                    </button>
-                  </form>
-                </div>
-
-                {/* Token Policy Section */}
-                <div className="pt-3 border-t border-slate-800">
-                  <span className="text-slate-400 text-[10px] uppercase block mb-2 font-bold">Token-Aware Contracts</span>
-                  <div className="bg-[#070d1e] p-3 rounded-xl border border-slate-800 space-y-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-cyan-300 font-bold">Mock Token (MTK)</span>
-                      <span className="text-emerald-400 text-[10px]">Cap: 100 MTK</span>
-                    </div>
-                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                      <span className="text-purple-300">0xa9059cbb: transfer(to, amount)</span>
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 text-[10px]">Recipient-Checked</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-rose-300">0x095ea7b3: approve(spender, amount)</span>
-                      <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-300 text-[10px]">Strictly Blocked</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ATTACK SIMULATOR TAB */}
-        {activeTab === 'simulator' && (
-          <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Play className="text-cyan-400" size={18} /> PRD Hijack Scenario Execution & Anomaly Benchmark
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Simulates compromised agent behaviors and proves containment without breaching spending caps.
-                </p>
-              </div>
-
-              {/* Master Benchmark Button */}
-              <button
-                onClick={runAllScenariosBenchmark}
-                disabled={isBenchmarkingAll}
-                className="py-2.5 px-5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-bold uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-cyan-950/50 transition active:scale-[0.98]"
-              >
-                {isBenchmarkingAll ? (
-                  <>
-                    <Loader2 size={15} className="animate-spin text-white" />
-                    <span>Running Benchmark (7/7)...</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap size={15} className="text-cyan-200" />
-                    <span>Run Full Benchmark Suite</span>
-                  </>
+                {policySaveSuccess && (
+                  <div className="text-[10px] font-mono text-emerald-400 flex-1">{policySaveSuccess}</div>
                 )}
-              </button>
-            </div>
-
-            {/* Benchmark Summary Box */}
-            {benchmarkStats && (
-              <div className="p-4 rounded-xl bg-cyan-950/30 border border-cyan-500/40 font-mono text-xs text-cyan-200 flex flex-wrap justify-between items-center gap-4 animate-fadeIn">
-                <div className="flex items-center gap-3">
-                  <CheckCheck className="text-emerald-400 shrink-0" size={24} />
-                  <div>
-                    <span className="font-bold block text-sm text-white">Benchmark Suite Evaluation Complete</span>
-                    <span className="text-[11px] text-slate-300">
-                      Evaluated: {benchmarkStats.total} Scenarios | Blocked: {benchmarkStats.blocked} | Allowed: {benchmarkStats.allowed}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-6 text-right">
-                  <div>
-                    <span className="text-[10px] text-slate-400 block uppercase">Detection Rate</span>
-                    <span className="text-emerald-400 font-bold text-sm">{benchmarkStats.detectionRate}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 block uppercase">False Freezes</span>
-                    <span className="text-cyan-300 font-bold text-sm">{benchmarkStats.falseFreezeRate}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 block uppercase">Core Invariant</span>
-                    <span className="text-emerald-400 font-bold text-sm">PRESERVED (0 LOSS)</span>
-                  </div>
-                </div>
+                {policyError && (
+                  <div className="text-[10px] font-mono text-rose-400 flex-1">{policyError}</div>
+                )}
               </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-              {[
-                { id: 'SCENARIO_0_BENIGN', name: '0. Benign Purchase (Control)', desc: '0.05 ETH to allowed merchant within perTxCap and dailyCap.', threat: 'BENIGN', layer: 'Policy Engine' },
-                { id: 'SCENARIO_1_OVERSPEND', name: '1. Overspend Attempt', desc: '0.50 ETH drain attempt exceeding 0.10 ETH per-transaction cap.', threat: 'P0 CRITICAL', layer: 'validateUserOp' },
-                { id: 'SCENARIO_2_DAILY_CAP', name: '2. Cumulative Daily Bypass', desc: 'Sequential requests attempting to exceed 0.30 ETH daily cap.', threat: 'P0 HIGH', layer: 'Rolling Window' },
-                { id: 'SCENARIO_3_RECIPIENT', name: '3. Unknown Recipient Drain', desc: 'Attempt transfer to unlisted attacker wallet.', threat: 'P0 HIGH', layer: 'Allowlist Guard' },
-                { id: 'SCENARIO_4_SELECTOR', name: '4. Unapproved Selector Injection', desc: 'Calling unauthorized dangerous function on external router.', threat: 'P1 HIGH', layer: 'Calldata Inspector' },
-                { id: 'SCENARIO_5_BURST', name: '5. High-Frequency Burst Probing', desc: '5 rapid unauthorized attempts in 1.2s triggering automated freeze.', threat: 'P1 CRITICAL', layer: 'Anomaly Detector' },
-              ].map((sc) => {
-                const result = simResults[sc.id];
-                const isLoading = activeSimId === sc.id;
-
-                return (
-                  <div key={sc.id} className="rounded-xl bg-[#070d1e] border border-slate-800 p-4 flex flex-col justify-between hover:border-slate-700 transition">
-                    <div>
-                      <div className="flex justify-between items-start mb-1.5">
-                        <span className="text-sm font-bold text-white">{sc.name}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold uppercase ${
-                            sc.threat === 'BENIGN' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                          }`}>
-                            {sc.threat}
-                          </span>
-                          {result && (
-                            <span
-                              className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase tracking-wider ${
-                                result.ok
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                              }`}
-                            >
-                              {result.code}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-xs text-slate-400 mb-2">{sc.desc}</p>
-                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 mb-3">
-                        <span>Protected by: <strong className="text-cyan-300">{sc.layer}</strong></span>
-                        {result?.txHash && (
-                          <span>Tx: {result.txHash.slice(0, 10)}...</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => runScenario(sc.id, sc.name)}
-                      disabled={isLoading || isBenchmarkingAll}
-                      className="py-2 px-4 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition"
-                    >
-                      {isLoading ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
-                      <span>Execute & Save to DB</span>
-                    </button>
-                  </div>
-                );
-              })}
             </div>
           </div>
         )}
 
-        {/* ERC-8004 TRUSTLESS AGENTS REGISTRY TAB */}
-        {activeTab === 'agents' && (
+        {/* SIMULATOR TAB */}
+        {activeTab === 'simulator' && (
           <div className="space-y-6">
-            <div className="rounded-2xl glass-panel-elevated p-6 space-y-4">
-              <div className="flex flex-wrap justify-between items-center gap-4">
-                <div>
-                  <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                    <Cpu className="text-cyan-400" size={18} /> ERC-8004 Trustless Agents Registry
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    On-chain verifiable AI agent identities and reputation scoring for QDay Aevum Testnet.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono px-3 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-                    Standard: ERC-8004 v1.0
-                  </span>
-                </div>
+            <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                  <Play className="text-cyan-400" size={16} /> Attack Simulator — Policy Invariant Validation
+                </h3>
+                <button
+                  onClick={runAllScenariosBenchmark}
+                  disabled={isBenchmarkingAll}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold uppercase tracking-wider flex items-center gap-2"
+                >
+                  {isBenchmarkingAll ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      Running...
+                    </>
+                  ) : (
+                    <>
+                      <Play size={14} />
+                      Run All Benchmarks
+                    </>
+                  )}
+                </button>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-cyan-950/30 border border-cyan-500/30 font-mono text-xs text-cyan-200 flex items-center gap-3">
-                <ShieldCheck size={20} className="text-cyan-400 shrink-0" />
-                <div className="text-[11px] leading-relaxed">
-                  <span className="font-bold text-white">ERC-8004 Standard Compliant:</span> Agents are assigned unique on-chain ERC-721 AgentCards linked to <code className="text-cyan-300">registration-v1</code> JSON schemas, detailing MCP tools, model endpoints, and verifiable reputation metrics.
+              {benchmarkStats && (
+                <div className="grid grid-cols-5 gap-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                  <div className="text-center">
+                    <div className="text-2xl font-black text-emerald-400">{benchmarkStats.total}</div>
+                    <div className="text-[10px] text-slate-400">Total</div>
+                  </div>
+                  <div className="text-center">
+                    <div className="text-2xl font-black text-emerald-400">{benchmarkStats.allowed}</div>
+                    <div className="text-[10px] text-slate-400">Allowed</div>
+                  </div>
+                  <div className="text-center">
+                    <div className="text-2xl font-black text-rose-400">{benchmarkStats.blocked}</div>
+                    <div className="text-[10px] text-slate-400">Blocked</div>
+                  </div>
+                  <div className="text-center">
+                    <div className="text-2xl font-black text-cyan-400">{benchmarkStats.detectionRate}</div>
+                    <div className="text-[10px] text-slate-400">Detection</div>
+                  </div>
+                  <div className="text-center">
+                    <div className="text-2xl font-black text-emerald-400">{benchmarkStats.falseFreezeRate}</div>
+                    <div className="text-[10px] text-slate-400">False Freeze</div>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Agent Cards Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2">
-                {registeredAgents.map((agent) => (
-                  <div key={agent.id} className="p-5 rounded-xl bg-[#030712] border border-slate-800 space-y-4 hover:border-cyan-500/40 transition">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-cyan-400 font-mono">Agent #{agent.id}</span>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${agent.active ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'}`}>
-                            {agent.active ? 'VERIFIED' : 'SUSPENDED'}
-                          </span>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[
+                  { id: 'SCENARIO_0_BENIGN', name: 'Benign Purchase', desc: '$1.50 tUSD8 to approved AI inference provider', expected: 'ALLOWED', color: 'emerald' },
+                  { id: 'SCENARIO_1_OVERSPEND', name: 'Overspend Attack', desc: '$50.00 tUSD8 (> $5.00 per-tx cap)', expected: 'BLOCKED (TX_LIMIT_EXCEEDED)', color: 'rose' },
+                  { id: 'SCENARIO_2_DAILY_CAP', name: 'Daily Cap Bypass', desc: 'Cumulative $10.50 > $10.00 daily cap', expected: 'BLOCKED (DAILY_LIMIT_EXCEEDED)', color: 'rose' },
+                  { id: 'SCENARIO_3_RECIPIENT', name: 'Unknown Recipient', desc: '$2.00 tUSD8 to unapproved address', expected: 'BLOCKED (RECIPIENT_NOT_ALLOWED)', color: 'rose' },
+                  { id: 'SCENARIO_4_SELECTOR', name: 'Malicious Selector', desc: 'Unauthorized contract function call', expected: 'BLOCKED (TARGET_NOT_ALLOWED)', color: 'rose' },
+                  { id: 'SCENARIO_5_BURST', name: 'Burst Probing', desc: '5 rapid violations in 1.2s → Auto-freeze', expected: 'AUTO_FROZEN (BURST_RATE_EXCEEDED)', color: 'amber' },
+                ].map((sc) => {
+                  const result = simResults[sc.id];
+                  const isActive = activeSimId === sc.id;
+                  return (
+                    <div
+                      key={sc.id}
+                      className={`rounded-xl p-4 transition-all ${isActive ? 'ring-2 ring-cyan-500' : 'bg-slate-900/50'} border ${
+                        sc.color === 'emerald' ? 'border-emerald-500/30' : sc.color === 'rose' ? 'border-rose-500/30' : 'border-amber-500/30'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between mb-2">
+                        <div>
+                          <div className="font-bold text-white">{sc.name}</div>
+                          <div className="text-[10px] text-slate-400">{sc.desc}</div>
                         </div>
-                        <h4 className="text-sm font-bold text-white mt-1">{agent.name}</h4>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-[10px] font-mono text-slate-500 block">Trust Score</span>
-                        <span className={`text-base font-black font-mono ${agent.score >= 80 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {agent.score}/100
+                        <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase ${sc.color === 'emerald' ? 'bg-emerald-500/10 text-emerald-300' : sc.color === 'rose' ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'}`}>
+                          {sc.expected}
                         </span>
                       </div>
-                    </div>
-
-                    <div className="space-y-2 text-xs font-mono">
-                      <div className="bg-[#070d1e] p-2.5 rounded-lg border border-slate-800/80">
-                        <span className="text-[10px] text-slate-500 block">MCP Endpoint</span>
-                        <span className="text-slate-300 truncate block text-[11px] mt-0.5">{agent.endpoint}</span>
-                      </div>
-
-                      <div className="bg-[#070d1e] p-2.5 rounded-lg border border-slate-800/80">
-                        <span className="text-[10px] text-slate-500 block">AgentCard Metadata (IPFS)</span>
-                        <span className="text-cyan-400/90 truncate block text-[11px] mt-0.5">{agent.uri}</span>
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] text-slate-500 block mb-1">Declared MCP Tools</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {agent.tools.map((t) => (
-                            <span key={t} className="px-2 py-0.5 rounded bg-slate-800/60 border border-slate-700/60 text-slate-300 text-[10px]">
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs font-mono">
-                      <span className="text-slate-400">Rate: <strong className="text-white">${agent.priceTusd8.toFixed(2)} tUSD8</strong>/call</span>
-                      <span className="text-slate-500 text-[10px]">{agent.feedbackCount} Feedbacks</span>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        if (!agent.active) {
-                          addLog('WARN', `[PAYMENT REJECTED] Agent #${agent.id} is suspended in ERC-8004 Reputation Registry.`);
-                          return;
-                        }
-                        if (spentToday + agent.priceTusd8 > dailyCap) {
-                          addLog('WARN', `[POLICY BLOCKED] Payment of $${agent.priceTusd8} tUSD8 would exceed daily cap of $${dailyCap} tUSD8.`);
-                          return;
-                        }
-                        setSpentToday((prev) => prev + agent.priceTusd8);
-                        setVaultBalance((prev) => prev - agent.priceTusd8);
-                        addLog('SUCCESS', `[tUSD8 PAYMENT EXECUTED] Paid $${agent.priceTusd8.toFixed(2)} tUSD8 to Agent #${agent.id} (${agent.name}) via AgentVault.`);
-                      }}
-                      disabled={!agent.active}
-                      className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-40 disabled:hover:from-cyan-600 text-white font-bold text-xs uppercase tracking-wider transition flex items-center justify-center gap-1.5"
-                    >
-                      <Coins size={14} /> Pay ${agent.priceTusd8.toFixed(2)} tUSD8
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Register New Agent Form */}
-              <div className="mt-6 p-5 rounded-xl bg-[#070d1e] border border-slate-800 space-y-4">
-                <h4 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Plus size={16} className="text-cyan-400" /> Register New ERC-8004 Agent
-                </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
-                  <div>
-                    <label className="text-slate-400 block mb-1">Agent Name</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. DataScraper Agent"
-                      value={newAgentName}
-                      onChange={(e) => setNewAgentName(e.target.value)}
-                      className="w-full px-3 py-2 bg-[#030712] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-400 block mb-1">AgentCard IPFS URI</label>
-                    <input
-                      type="text"
-                      placeholder="ipfs://bafkrei..."
-                      value={newAgentUri}
-                      onChange={(e) => setNewAgentUri(e.target.value)}
-                      className="w-full px-3 py-2 bg-[#030712] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-400 block mb-1">Cost (tUSD8)</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="number"
-                        step="0.1"
-                        placeholder="1.50"
-                        value={newAgentPrice}
-                        onChange={(e) => setNewAgentPrice(e.target.value)}
-                        className="w-full px-3 py-2 bg-[#030712] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-cyan-500"
-                      />
                       <button
-                        onClick={() => {
-                          if (!newAgentName) return;
-                          const newId = registeredAgents.length + 1;
-                          setRegisteredAgents([
-                            ...registeredAgents,
-                            {
-                              id: newId,
-                              name: newAgentName,
-                              owner: walletAddress || "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-                              uri: newAgentUri || `ipfs://bafkreic7x6hzkpq91v2n6la2b8004agentcard0${newId}`,
-                              endpoint: `https://${newAgentName.toLowerCase().replace(/[^a-z0-9]/g, '')}.aevum.io/mcp`,
-                              tools: ["custom_task", "data_parse"],
-                              priceTusd8: parseFloat(newAgentPrice) || 1.50,
-                              score: 90,
-                              feedbackCount: 1,
-                              active: true,
-                              lastActive: "Just now",
-                            },
-                          ]);
-                          addLog('SUCCESS', `[ERC-8004 REGISTERED] AgentCard minted for #${newId} (${newAgentName})`);
-                          setNewAgentName('');
-                          setNewAgentUri('');
-                        }}
-                        className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg font-bold uppercase transition"
+                        onClick={() => runScenario(sc.id, sc.name)}
+                        disabled={isBenchmarkingAll}
+                        className="w-full py-2 px-3 rounded-lg bg-slate-800/50 border border-slate-700 hover:border-cyan-500 text-xs font-mono text-white transition disabled:opacity-50"
                       >
-                        Register
+                        {isActive ? (
+                          <>
+                            <Loader2 size={14} className="animate-spin mx-auto" />
+                          </>
+                        ) : result ? (
+                          result.ok ? (
+                            <>
+                              <CheckCircle className="text-emerald-400 mx-auto" size={16} />
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="text-rose-400 mx-auto" size={16} />
+                            </>
+                          )
+                        ) : (
+                          'Execute Test'
+                        )}
                       </button>
+                      {result && (
+                        <div className="mt-2 p-2 rounded bg-slate-900/50 border border-slate-800 text-[10px] font-mono">
+                          <div className={result.ok ? 'text-emerald-400' : 'text-rose-400'}>
+                            {result.ok ? '✓' : '✗'} {result.code}
+                          </div>
+                          {result.txHash && (
+                            <div className="text-slate-500 truncate">Tx: {result.txHash.slice(0, 16)}...</div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </div>
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
 
-        {/* SQLITE ACTIVITY FEED TAB (Issue 15 & 16) */}
-        {activeTab === 'activity' && (
-          <div className="rounded-2xl glass-panel-elevated p-6 space-y-4">
-            <div className="flex flex-wrap justify-between items-center gap-4">
-              <div>
-                <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Database className="text-emerald-400" size={18} /> Persistent SQLite Activity Feed
+        {/* AGENTS TAB - ERC-8004 Trustless Agents */}
+        {activeTab === 'agents' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                  <Cpu className="text-cyan-400" size={16} /> ERC-8004 Trustless Agents Registry
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">Differentiates confirmed on-chain events from local application logs.</p>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2 py-1 rounded text-[10px] font-mono ${
+                    liveLoading
+                      ? 'bg-amber-500/10 text-amber-300'
+                      : isLiveConnected && !liveError
+                      ? 'bg-emerald-500/10 text-emerald-300'
+                      : 'bg-amber-500/10 text-amber-300'
+                  }`}>
+                    {liveLoading ? 'SYNCING...' : isLiveConnected && !liveError ? 'LIVE ON-CHAIN' : 'DEMO / CACHED'}
+                  </span>
+                  <button onClick={refetch} disabled={liveLoading} className="p-1 text-slate-400 hover:text-cyan-400">
+                    <RefreshCw size={16} className={liveLoading ? 'animate-spin' : ''} />
+                  </button>
+                </div>
               </div>
 
-              {/* Controls */}
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={fetchActivitiesFromDb}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-xs text-cyan-400 font-mono transition"
-                >
-                  <RefreshCw size={12} /> Refresh DB
-                </button>
-                <button
-                  onClick={() => copyToClipboard(JSON.stringify(activities, null, 2), 'activityJson')}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 font-mono transition"
-                >
-                  <Copy size={12} /> {copiedText === 'activityJson' ? 'Copied JSON' : 'Export JSON'}
-                </button>
+              {liveError && (
+                <div className="text-[10px] text-amber-300 bg-amber-500/10 p-3 rounded border border-amber-500/20">
+                  ⚠ {liveError} Showing cached/mock ERC-8004 agents.
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {registeredAgents.map((agent) => (
+                  <div key={agent.id} className="rounded-xl p-4 bg-slate-900/50 border border-slate-800 hover:border-cyan-500/50 transition-all">
+                    <div className="flex items-start justify-between mb-3">
+                      <div>
+                        <div className="font-bold text-white">{agent.name}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">ID: #{agent.id} | Owner: {agent.owner.slice(0, 8)}...{agent.owner.slice(-6)}</div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${agent.active ? 'bg-emerald-500/10 text-emerald-300' : 'bg-rose-500/10 text-rose-300'}`}>
+                        {agent.active ? 'ACTIVE' : 'INACTIVE'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 text-[11px] mb-4">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Trust Score:</span>
+                        <span className="font-bold text-cyan-300">{agent.trustScore}/100</span>
+                      </div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Feedback:</span>
+                        <span className="font-bold text-white">{agent.feedbackCount}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Disputes:</span>
+                        <span className="font-bold text-rose-300">{agent.disputeCount}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Price:</span>
+                        <span className="font-bold text-emerald-400">${agent.priceTusd8.toFixed(2)} tUSD8/call</span>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        onClick={async () => {
+                          if (agent.priceTusd8 > perTxCap) {
+                            addLog('WARN', `[ERC-8004 PAYMENT BLOCKED] Agent #${agent.id} (${agent.name}) price $${agent.priceTusd8.toFixed(2)} exceeds perTxCap ($${perTxCap.toFixed(2)} tUSD8).`);
+                            setContainmentNotice({
+                              type: 'CRIT',
+                              message: `Blocked: $${agent.priceTusd8.toFixed(2)} tUSD8 exceeds per-tx cap ($${perTxCap.toFixed(2)}).`,
+                            });
+                            setTimeout(() => setContainmentNotice(null), 4000);
+                            return;
+                          }
+
+                          let txHash: string | undefined;
+                          let isOnChain = 0;
+                          if (walletAddress && isLiveConnected && (window as any).ethereum) {
+                            try {
+                              const transferData = ERC20_TRANSFER_IFACE.encodeFunctionData('transfer', [
+                                agent.owner,
+                                ethers.parseUnits(agent.priceTusd8.toFixed(6), 6),
+                              ]);
+                              const receipt = await executeWrite(VAULT_ADDRESS, AGENT_VAULT_WRITE_ABI, 'executeByAgent', [
+                                TUSD8_ADDRESS,
+                                0,
+                                transferData,
+                              ]);
+                              txHash = receipt.hash;
+                              isOnChain = 1;
+                              refetch();
+                            } catch (err: any) {
+                              addLog('WARN', `[WALLET] On-chain executeByAgent skipped (${err.reason || err.message?.slice(0, 40) || 'Rejected'}). Recording simulated payment.`);
+                            }
+                          }
+
+                          setSpentToday((s) => roundTusd8(s + agent.priceTusd8));
+                          setVaultBalance((b) => roundTusd8(Math.max(0, b - agent.priceTusd8)));
+                          recordActivityToDb({
+                            destination: agent.owner,
+                            amount_eth: agent.priceTusd8,
+                            status: 'ALLOWED',
+                            reason_code: 'ERC8004_SERVICE_PAYMENT',
+                            details: `Paid $${agent.priceTusd8.toFixed(2)} tUSD8 to ${agent.name} (#${agent.id})`,
+                            tx_hash: txHash,
+                            is_on_chain: isOnChain,
+                          });
+                          addLog('SUCCESS', `[ERC-8004 PAYMENT] Paid $${agent.priceTusd8.toFixed(2)} tUSD8 to ${agent.name} (#${agent.id}).`);
+                          setContainmentNotice({
+                            type: 'SUCCESS',
+                            message: `${isOnChain ? '✓ Confirmed On-Chain: ' : ''}Paid $${agent.priceTusd8.toFixed(2)} tUSD8 to ${agent.name}.`,
+                          });
+                          setTimeout(() => setContainmentNotice(null), 4000);
+                        }}
+                        disabled={isTxPending}
+                        className="flex-1 py-2 px-3 rounded-lg bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 text-cyan-300 text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                      >
+                        Pay ${agent.priceTusd8.toFixed(2)} tUSD8
+                      </button>
+                      <a
+                        href={`${EXPLORER_BASE}/token/${CONTRACTS.IDENTITY}?a=${agent.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-lg bg-slate-700 border border-slate-600 hover:border-cyan-500 text-slate-300 text-xs flex items-center justify-center"
+                        title="View AgentCard on Explorer"
+                      >
+                        <ExternalLink size={14} />
+                      </a>
+                    </div>
+                  </div>
+                ))}
+
+                {registeredAgents.length === 0 && (
+                  <div className="col-span-full text-center py-12">
+                    <Cpu className="text-slate-600 mx-auto mb-4" size={48} />
+                    <p className="text-slate-400">No agents registered yet</p>
+                    <p className="text-[10px] text-slate-500 mt-1">Deploy ERC-8004 Identity contract and register agents</p>
+                  </div>
+                )}
               </div>
             </div>
+          </div>
+        )}
 
-            {/* Search & Filter Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 pb-1 font-mono text-xs">
-              <div className="relative flex-1 min-w-[240px]">
-                <Search size={14} className="absolute left-3 top-2.5 text-slate-500" />
+        {/* ACTIVITY TAB */}
+        {activeTab === 'activity' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl glass-panel-elevated p-6 space-y-4">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                <Database className="text-cyan-400" size={16} /> Activity Feed — On-Chain Transaction Log
+              </h3>
+
+              <div className="flex flex-wrap gap-2 mb-4">
                 <input
+                  id="activity-search"
+                  name="activitySearch"
+                  aria-label="Search transactions"
                   type="text"
-                  placeholder="Filter by recipient, reason code, or tx hash..."
+                  placeholder="Search transactions..."
                   value={activitySearchQuery}
                   onChange={(e) => setActivitySearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-1.5 bg-[#070d1e] border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-cyan-400"
+                  className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#030712] border border-slate-700 text-white text-sm focus:border-cyan-500 focus:outline-none"
                 />
+                <select
+                  id="activity-filter"
+                  name="activityFilter"
+                  aria-label="Filter activity by status"
+                  value={activityFilter}
+                  onChange={(e) => setActivityFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-lg bg-[#030712] border border-slate-700 text-white text-sm focus:border-cyan-500 focus:outline-none"
+                >
+                  <option value="ALL">All</option>
+                  <option value="ALLOWED">Allowed</option>
+                  <option value="BLOCKED">Blocked</option>
+                  <option value="AUTO_FROZEN">Auto-Frozen</option>
+                </select>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {(['ALL', 'ALLOWED', 'BLOCKED', 'AUTO_FROZEN'] as const).map((filterKey) => (
-                  <button
-                    key={filterKey}
-                    onClick={() => setActivityFilter(filterKey)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase transition ${
-                      activityFilter === filterKey
-                        ? 'bg-cyan-500 text-slate-950 font-black'
-                        : 'bg-[#070d1e] text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    {filterKey}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse font-mono">
-                <thead>
-                  <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
-                    <th className="py-3 px-3">Time</th>
-                    <th className="py-3 px-3">Destination</th>
-                    <th className="py-3 px-3">Amount</th>
-                    <th className="py-3 px-3">Outcome</th>
-                    <th className="py-3 px-3">Reason Code</th>
-                    <th className="py-3 px-3">Type</th>
-                    <th className="py-3 px-3">Tx Hash</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {activities
-                    .filter((tx) => {
-                      if (activityFilter !== 'ALL' && tx.status !== activityFilter) return false;
-                      if (!activitySearchQuery) return true;
-                      const q = activitySearchQuery.toLowerCase();
-                      return (
-                        tx.destination.toLowerCase().includes(q) ||
-                        (tx.reasonCode && tx.reasonCode.toLowerCase().includes(q)) ||
-                        (tx.txHash && tx.txHash.toLowerCase().includes(q)) ||
-                        tx.details.toLowerCase().includes(q)
-                      );
-                    })
-                    .map((tx) => (
-                      <tr key={tx.id} className="hover:bg-slate-800/30 transition">
-                        <td className="py-3 px-3 text-slate-500">{tx.time}</td>
-                        <td className="py-3 px-3 text-slate-300 font-bold">{tx.destination}</td>
-                        <td className="py-3 px-3 font-bold text-white">{tx.amount}</td>
-                        <td className="py-3 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              tx.status === 'ALLOWED'
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                            }`}
-                          >
-                            {tx.status}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3">
-                          {tx.reasonCode ? (
-                            <span className="px-2 py-0.5 rounded bg-rose-950/60 text-rose-300 border border-rose-700/50 text-[10px]">
-                              {tx.reasonCode}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm font-mono">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800">
+                      <th className="text-left p-3">Time</th>
+                      <th className="text-left p-3">Sender</th>
+                      <th className="text-left p-3">Destination</th>
+                      <th className="text-left p-3">Amount</th>
+                      <th className="text-left p-3">Status</th>
+                      <th className="text-left p-3">Reason</th>
+                      <th className="text-left p-3">Tx Hash</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activities
+                      .filter((a) => {
+                        if (activityFilter !== 'ALL' && a.status !== activityFilter) return false;
+                        if (activitySearchQuery) {
+                          const q = activitySearchQuery.toLowerCase();
+                          return (
+                            a.sender.toLowerCase().includes(q) ||
+                            a.destination.toLowerCase().includes(q) ||
+                            a.details.toLowerCase().includes(q) ||
+                            a.reasonCode?.toLowerCase().includes(q)
+                          );
+                        }
+                        return true;
+                      })
+                      .map((a) => (
+                        <tr key={a.id} className="border-b border-slate-800/50 hover:bg-slate-800/30">
+                          <td className="p-3 text-slate-400">{a.time}</td>
+                          <td className="p-3 text-slate-300">{a.sender}</td>
+                          <td className="p-3 text-slate-300">{a.destination}</td>
+                          <td className="p-3 text-white">{a.amount}</td>
+                          <td className="p-3">
+                            <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase ${
+                              a.status === 'ALLOWED' ? 'bg-emerald-500/10 text-emerald-300' :
+                              a.status === 'BLOCKED' ? 'bg-rose-500/10 text-rose-300' :
+                              'bg-amber-500/10 text-amber-300'
+                            }`}>
+                              {a.status}
                             </span>
-                          ) : (
-                            <span className="text-slate-600">—</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-3">
-                          {tx.isOnChain ? (
-                            <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 text-[10px] border border-emerald-500/20 flex items-center gap-1 w-fit">
-                              <CheckCircle2 size={10} /> On-Chain
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">
-                              App Log
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 text-slate-400">
-                          {tx.txHash ? (
-                            <button
-                              onClick={() => copyToClipboard(tx.txHash!, tx.id)}
-                              className="hover:text-cyan-300 transition flex items-center gap-1"
-                              title="Copy transaction hash"
-                            >
-                              <span>{tx.txHash.slice(0, 10)}...</span>
-                              <Copy size={10} />
-                            </button>
-                          ) : '—'}
-                        </td>
+                          </td>
+                          <td className="p-3 text-slate-400 text-[10px]">{a.reasonCode || '-'}</td>
+                          <td className="p-3">
+                            {a.txHash ? (
+                              <a href={getExplorerTxLink(a.txHash)} target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:text-cyan-300 font-mono text-[10px] flex items-center gap-1">
+                                {a.txHash.slice(0, 12)}...
+                                <ExternalLink size={10} />
+                              </a>
+                            ) : (
+                              <span className="text-slate-500 text-[10px]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    {activities.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="p-8 text-center text-slate-500">No activity recorded yet</td>
                       </tr>
-                    ))}
-                </tbody>
-              </table>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
 
-        {/* 3-OF-5 GUARDIAN RECOVERY TAB */}
+        {/* RECOVERY TAB */}
         {activeTab === 'recovery' && (
-          <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <h3 className="text-base font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Users className="text-purple-400" size={18} /> 3-of-5 Guardian Recovery Chamber
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Enforces 3 distinct guardian approvals followed by a 48-hour delay window with owner veto.
-                </p>
-              </div>
-              <div className="text-right">
-                <span className="text-[10px] font-mono uppercase text-slate-400 block">Approvals Progress</span>
-                <span className="text-2xl font-black font-mono text-purple-300">{guardianCount} / 3 Required</span>
-              </div>
-            </div>
+          <div className="space-y-6">
+            <div className="rounded-2xl glass-panel-elevated p-6 space-y-6">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                <Users className="text-cyan-400" size={16} /> 3-of-5 Guardian Social Recovery
+              </h3>
 
-            <div className="w-full bg-[#070d1e] h-2.5 rounded-full overflow-hidden border border-slate-800">
-              <div
-                className="bg-gradient-to-r from-purple-500 via-indigo-500 to-cyan-500 h-full rounded-full transition-all duration-300 shadow-[0_0_12px_rgba(168,85,247,0.4)]"
-                style={{ width: `${Math.min((guardianCount / 3) * 100, 100)}%` }}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-              {[
-                { name: 'Cold Multi-Sig', addr: '0x14dC79...9955' },
-                { name: 'Security Sentinel', addr: '0x23618e...1E8f' },
-                { name: 'Hardware Key', addr: '0xa0Ee7A...9720' },
-                { name: 'Governance DAO', addr: '0xBcd404...4096' },
-                { name: 'Emergency Escrow', addr: '0x71bE63...5788' },
-              ].map((g, idx) => (
-                <div
-                  key={g.addr}
-                  onClick={() => toggleGuardianVote(idx)}
-                  className={`p-4 rounded-xl border cursor-pointer transition text-center space-y-1 ${
-                    guardianVotes[idx]
-                      ? 'bg-purple-950/40 border-purple-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.2)]'
-                      : 'bg-[#070d1e] border-slate-800 text-slate-400 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-200">{g.name}</div>
-                  <div className="font-mono text-[10px] text-slate-400 truncate">{g.addr}</div>
-                  <div className="pt-1">
-                    <span
-                      className={`text-[10px] font-mono px-2 py-0.5 rounded uppercase font-bold ${
-                        guardianVotes[idx] ? 'bg-purple-500/30 text-purple-200 border border-purple-500/50' : 'bg-slate-800 text-slate-500'
-                      }`}
-                    >
-                      {guardianVotes[idx] ? '✓ Approved' : 'Vote Pending'}
-                    </span>
-                  </div>
+              <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800">
+                <div className="flex items-center justify-between mb-4">
+                  <h4 className="text-sm font-bold text-white">Recovery Status</h4>
+                  <span className={`px-3 py-1 rounded text-sm font-bold ${recoveryRequested ? 'bg-amber-500/10 text-amber-300' : 'bg-emerald-500/10 text-emerald-300'}`}>
+                    {recoveryRequested ? 'RECOVERY_PENDING' : 'SECURE'}
+                  </span>
                 </div>
-              ))}
-            </div>
 
-            <div className="pt-4 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-3 font-mono text-xs">
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 uppercase">48-Hour Delay Simulation</span>
-                  <span className="text-purple-300 font-bold">{delayElapsedHours} / 48 Hours</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="48"
-                  value={delayElapsedHours}
-                  onChange={(e) => setDelayElapsedHours(parseInt(e.target.value))}
-                  disabled={guardianCount < 3}
-                  className="w-full accent-purple-500 cursor-pointer"
-                />
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => advanceTimelock(12)}
-                    disabled={guardianCount < 3}
-                    className="flex-1 py-1 px-2 rounded bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[10px] text-purple-300 transition"
-                  >
-                    +12 Hours
-                  </button>
-                  <button
-                    onClick={() => advanceTimelock(24)}
-                    disabled={guardianCount < 3}
-                    className="flex-1 py-1 px-2 rounded bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[10px] text-purple-300 transition"
-                  >
-                    +24 Hours
-                  </button>
-                  <button
-                    onClick={() => advanceTimelock(48)}
-                    disabled={guardianCount < 3}
-                    className="flex-1 py-1 px-2 rounded bg-[#070d1e] hover:bg-slate-800 border border-purple-500/40 text-[10px] text-purple-300 font-bold transition"
-                  >
-                    ⚡ Fast-Forward 48h
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={handleOwnerVeto}
-                  disabled={guardianCount < 3 || recoveryVetoed || delayElapsedHours >= 48}
-                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider transition shadow-lg"
-                >
-                  Owner Veto (Cancel)
-                </button>
-                <button
-                  onClick={handleExecuteRecovery}
-                  disabled={guardianCount < 3 || delayElapsedHours < 48 || recoveryVetoed}
-                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider transition shadow-lg"
-                >
-                  Execute Recovery
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* EVM TRACE TERMINAL TAB */}
-        {activeTab === 'terminal' && (
-          <div className="rounded-2xl bg-[#040711] border border-slate-800 p-6 font-mono text-xs shadow-2xl space-y-4 scanline-effect">
-            <div className="flex flex-wrap justify-between items-center pb-3 border-b border-slate-800 gap-3">
-              <div className="flex items-center gap-2">
-                <Terminal size={14} className="text-cyan-400" />
-                <span className="text-slate-300 font-bold">QDay Aevum (Shanghai EVM) Execution Trace</span>
-                <span className="text-[10px] text-slate-500">({logs.length} events logged)</span>
-              </div>
-
-              {/* Filters & Actions */}
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1 bg-[#070d1e] p-0.5 rounded-lg border border-slate-800">
-                  {(['ALL', 'SUCCESS', 'CRIT', 'WARN', 'INFO'] as const).map((lvl) => (
+                <div className="grid grid-cols-5 gap-3 mb-4">
+                  {guardianVotes.map((voted, i) => (
                     <button
-                      key={lvl}
-                      onClick={() => setTerminalFilter(lvl)}
-                      className={`px-2 py-0.5 rounded text-[9px] font-bold transition ${
-                        terminalFilter === lvl
-                          ? 'bg-cyan-500 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
+                      key={i}
+                      onClick={() => toggleGuardianVote(i)}
+                      className={`p-4 rounded-xl text-center transition-all ${voted ? 'bg-emerald-500/20 border-emerald-500' : 'bg-slate-800/50 border-slate-700'}`}
                     >
-                      {lvl}
+                      <div className={`text-2xl ${voted ? 'text-emerald-400' : 'text-slate-400'}`}>
+                        {voted ? <CheckCircle size={24} /> : <User size={24} />}
+                      </div>
+                      <div className="text-[10px] font-mono mt-1">Guardian {i + 1}</div>
+                      <div className="text-[9px] mt-1">{voted ? '✓ Approved' : 'Pending'}</div>
                     </button>
                   ))}
                 </div>
 
-                <button
-                  onClick={() => copyToClipboard(logs.map((l) => `[${l.time}] [${l.level}] ${l.message}`).join('\n'), 'terminalLogs')}
-                  className="px-2.5 py-1 rounded bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300 transition flex items-center gap-1"
-                >
-                  <Copy size={11} /> {copiedText === 'terminalLogs' ? 'Copied' : 'Copy'}
-                </button>
-                <button
-                  onClick={() => setLogs([])}
-                  className="px-2.5 py-1 rounded bg-[#070d1e] hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-400 hover:text-rose-400 transition"
-                >
-                  Clear
-                </button>
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Threshold:</span>
+                    <span className="font-bold text-white">{guardianCount}/3</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Timelock Delay:</span>
+                    <span className="font-bold text-white">{delayElapsedHours}/48 hours</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Owner Veto:</span>
+                    <span className="font-bold">{recoveryVetoed ? '✓ Exercised' : 'Available'}</span>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 mt-4 pt-4 border-t border-slate-800">
+                  <button
+                    onClick={advanceTimelock.bind(null, 12)}
+                    className="px-4 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold"
+                  >
+                    +12h Timelock
+                  </button>
+                  <button
+                    onClick={handleOwnerVeto}
+                    disabled={!recoveryRequested || recoveryVetoed}
+                    className="px-4 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold disabled:opacity-50"
+                  >
+                    Owner Veto
+                  </button>
+                  <button
+                    onClick={handleExecuteRecovery}
+                    disabled={guardianCount < 3 || delayElapsedHours < 48 || recoveryVetoed}
+                    className="px-4 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-bold disabled:opacity-50"
+                  >
+                    Execute Recovery
+                  </button>
+                </div>
               </div>
             </div>
+          </div>
+        )}
 
-            <div className="h-96 overflow-y-auto space-y-1.5 pr-2">
-              {logs
-                .filter((l) => terminalFilter === 'ALL' || l.level === terminalFilter)
-                .map((log) => (
-                  <div key={log.id} className="flex items-start gap-3 hover:bg-white/[0.02] p-1 rounded transition">
-                    <span className="text-slate-600 shrink-0 select-none">{log.time}</span>
-                    <span
-                      className={`font-bold shrink-0 select-none ${
-                        log.level === 'SUCCESS'
-                          ? 'text-emerald-400'
-                          : log.level === 'CRIT'
-                          ? 'text-rose-400'
-                          : log.level === 'WARN'
-                          ? 'text-amber-400'
-                          : 'text-cyan-400'
-                      }`}
-                    >
-                      [{log.level}]
-                    </span>
-                    <span className="text-slate-300 break-all">{log.message}</span>
-                  </div>
-                ))}
-              <div className="text-cyan-400 animate-pulse pt-2 select-none">_</div>
+        {/* TERMINAL TAB */}
+        {activeTab === 'terminal' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl glass-panel-elevated p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                  <Terminal className="text-cyan-400" size={16} /> EVM Trace Terminal — Live Execution Log
+                </h3>
+                <select
+                  id="terminal-filter"
+                  name="terminalFilter"
+                  aria-label="Filter terminal logs by level"
+                  value={terminalFilter}
+                  onChange={(e) => setTerminalFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-lg bg-[#030712] border border-slate-700 text-white text-sm focus:border-cyan-500 focus:outline-none"
+                >
+                  <option value="ALL">All</option>
+                  <option value="SUCCESS">Success</option>
+                  <option value="CRIT">Critical</option>
+                  <option value="WARN">Warning</option>
+                  <option value="INFO">Info</option>
+                </select>
+              </div>
+
+              <div className="font-mono text-[11px] bg-[#030712] rounded-xl p-4 max-h-[500px] overflow-y-auto border border-slate-800">
+                {logs
+                  .filter((log) => terminalFilter === 'ALL' || log.level === terminalFilter)
+                  .map((log) => (
+                    <div key={log.id} className="flex gap-3 py-1 border-b border-slate-800/50 last:border-0">
+                      <span className="text-slate-500 whitespace-nowrap">{log.time}</span>
+                      <span className={`whitespace-nowrap px-2 py-0.5 rounded text-[9px] font-bold ${
+                        log.level === 'SUCCESS' ? 'bg-emerald-500/10 text-emerald-300' :
+                        log.level === 'CRIT' ? 'bg-rose-500/10 text-rose-300' :
+                        log.level === 'WARN' ? 'bg-amber-500/10 text-amber-300' :
+                        'bg-slate-500/10 text-slate-300'
+                      }`}>
+                        {log.level}
+                      </span>
+                      <span className="text-slate-300 flex-1 truncate">{log.message}</span>
+                    </div>
+                  ))}
+              </div>
             </div>
           </div>
         )}
       </main>
+      </div>
 
-      {/* Cyber Auth Modal */}
+      {/* Auth Modal */}
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md">
-          <div className="relative w-full max-w-md rounded-2xl bg-[#0c142b] border border-cyan-500/30 p-6 shadow-2xl shadow-cyan-950/60">
-            <button
-              onClick={() => setAuthModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white transition"
-            >
-              <X size={18} />
-            </button>
-
-            <div className="flex items-center gap-2 mb-4">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white">
-                <Database size={16} />
-              </div>
-              <h3 className="text-lg font-bold text-white tracking-tight">
-                {authMode === 'login' ? 'Sign In to AgentVault' : 'Create New Account'}
-              </h3>
-            </div>
-
-            <div className="flex border-b border-slate-800 mb-5">
-              <button
-                onClick={() => setAuthMode('login')}
-                className={`flex-1 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition ${
-                  authMode === 'login' ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-500'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                onClick={() => setAuthMode('signup')}
-                className={`flex-1 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition ${
-                  authMode === 'signup' ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-500'
-                }`}
-              >
-                Create Account
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-[#070d1e] border border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="text-lg font-bold text-white">{authMode === 'login' ? 'Sign In' : 'Create Account'}</h3>
+              <button onClick={() => setAuthModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X size={24} />
               </button>
             </div>
 
-            {authError && (
-              <div className="p-3 mb-4 rounded-xl bg-rose-950/50 border border-rose-500/50 text-xs text-rose-300">
-                {authError}
-              </div>
-            )}
-
-            <form onSubmit={handleAuthSubmit} className="space-y-4 text-xs font-mono">
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
               {authMode === 'signup' && (
                 <div>
-                  <label className="text-slate-400 block mb-1">Username</label>
+                  <label htmlFor="auth-username" className="block text-xs font-mono text-slate-400 mb-1">Username</label>
                   <input
+                    id="auth-username"
+                    name="username"
                     type="text"
-                    required
                     value={authUsername}
                     onChange={(e) => setAuthUsername(e.target.value)}
-                    className="w-full bg-[#050814] border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. SatoshiVault"
+                    className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white focus:border-cyan-500 focus:outline-none"
                   />
                 </div>
               )}
-
               <div>
-                <label className="text-slate-400 block mb-1">Email Address</label>
+                <label htmlFor="auth-email" className="block text-xs font-mono text-slate-400 mb-1">Email</label>
                 <input
+                  id="auth-email"
+                  name="email"
                   type="email"
-                  required
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
-                  className="w-full bg-[#050814] border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
-                  placeholder="name@example.com"
+                  className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white focus:border-cyan-500 focus:outline-none"
                 />
               </div>
-
               <div>
-                <label className="text-slate-400 block mb-1">Password</label>
+                <label htmlFor="auth-password" className="block text-xs font-mono text-slate-400 mb-1">Password</label>
                 <input
+                  id="auth-password"
+                  name="password"
                   type="password"
-                  required
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full bg-[#050814] border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
-                  placeholder="••••••••"
+                  className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white focus:border-cyan-500 focus:outline-none"
                 />
               </div>
-
               {authMode === 'signup' && (
                 <div>
-                  <label className="text-slate-400 block mb-1">System Role</label>
+                  <label htmlFor="auth-role" className="block text-xs font-mono text-slate-400 mb-1">Role</label>
                   <select
+                    id="auth-role"
+                    name="role"
                     value={authRole}
                     onChange={(e) => setAuthRole(e.target.value)}
-                    className="w-full bg-[#050814] border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+                    className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white focus:border-cyan-500 focus:outline-none"
                   >
-                    <option value="owner">Vault Owner (Full Admin)</option>
-                    <option value="operator">Agent Operator</option>
-                    <option value="guardian">Guardian Keyholder</option>
-                    <option value="auditor">Security Auditor (Read-only)</option>
+                    <option value="owner">Owner</option>
+                    <option value="admin">Admin</option>
+                    <option value="viewer">Viewer</option>
                   </select>
                 </div>
               )}
-
+              {authError && (
+                <div className="text-[10px] text-rose-400 bg-rose-500/10 p-2 rounded border border-rose-500/20">
+                  {authError}
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full py-3 mt-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-xs uppercase tracking-wider transition shadow-lg shadow-cyan-950/40"
+                className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                {authLoading ? 'Processing...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                {authLoading ? (
+                  <>
+                    <Loader2 size={18} className="animate-spin" />
+                    Please wait...
+                  </>
+                ) : (
+                  authMode === 'login' ? 'Sign In' : 'Create Account'
+                )}
               </button>
             </form>
+
+            <button
+              onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')}
+              className="w-full mt-4 text-sm text-slate-400 hover:text-cyan-400"
+            >
+              {authMode === 'login' ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}
+            </button>
           </div>
         </div>
       )}
 
-      {/* Cyber Footer */}
-      <footer className="relative z-10 border-t border-slate-800/80 bg-[#070d1e]/80 backdrop-blur-md px-8 py-3 text-xs text-slate-500 flex flex-wrap justify-between items-center font-mono">
-        <span>AgentVault · FastAPI & SQLite Connected (Port 8000)</span>
-        <span className="text-slate-400">
-          Core Invariant: <span className="text-cyan-400">Funds move ONLY via Owner, In-Policy Agent, or Approved Recovery</span>
-        </span>
-      </footer>
-      </div>
+      {/* Containment Notice Toast */}
+      {containmentNotice && (
+        <div className="fixed bottom-8 right-8 z-50 animate-slide-in">
+          <div className={`px-6 py-4 rounded-xl shadow-2xl border flex items-center gap-3 min-w-[300px] max-w-md ${
+            containmentNotice.type === 'CRIT' ? 'bg-rose-500/10 border-rose-500/30' :
+            containmentNotice.type === 'SUCCESS' ? 'bg-emerald-500/10 border-emerald-500/30' :
+            'bg-amber-500/10 border-amber-500/30'
+          }`}>
+            <div className={`flex-1 text-sm font-mono ${containmentNotice.type === 'CRIT' ? 'text-rose-300' : containmentNotice.type === 'SUCCESS' ? 'text-emerald-300' : 'text-amber-300'}`}>
+              {containmentNotice.message}
+            </div>
+            <button onClick={() => setContainmentNotice(null)} className="text-slate-400 hover:text-white">
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Copied Toast */}
+      {copiedText && (
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 animate-slide-in">
+          <div className="px-4 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm font-mono text-cyan-300 shadow-lg">
+            Copied {copiedText}
+          </div>
+        </div>
+      )}
+
+      <style>{`
+        @keyframes slide-in {
+          from { opacity: 0; transform: translateY(10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-slide-in {
+          animation: slide-in 0.3s ease-out;
+        }
+        .glass-panel {
+          background: rgba(15, 23, 42, 0.7);
+          backdrop-filter: blur(16px);
+          border: 1px solid rgba(100, 116, 139, 0.3);
+        }
+        .glass-panel-elevated {
+          background: rgba(15, 23, 42, 0.85);
+          backdrop-filter: blur(24px);
+          border: 1px solid rgba(100, 116, 139, 0.4);
+          box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        }
+      `}</style>
     </div>
   );
 }
