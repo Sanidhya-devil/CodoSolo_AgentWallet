@@ -14,6 +14,12 @@ from typing import Optional, Dict, Any
 import bcrypt
 
 try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+try:
     import jwt as _pyjwt
     _HAS_PYJWT = hasattr(_pyjwt, "encode") and hasattr(_pyjwt, "decode")
 except ImportError:
@@ -67,7 +73,7 @@ def _b64url_decode(data: str) -> bytes:
 def create_access_token(user_id: int, email: str, role: str) -> str:
     """Generates a signed JWT access token for user sessions."""
     payload = {
-        "sub": user_id,
+        "sub": str(user_id),
         "email": email,
         "role": role,
         "iat": int(time.time()),

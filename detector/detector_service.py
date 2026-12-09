@@ -4,9 +4,25 @@ Monitors events, analyzes suspicious behavior, and executes auto-freeze transact
 """
 
 from typing import Optional, Dict, Any, Tuple
+from urllib.parse import urlparse
 from web3 import Web3
 from eth_account import Account
 from .rules import AnomalyDetector
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+
+def create_web3(rpc_url: str) -> Web3:
+    """Creates a Web3 HTTP client, bypassing system HTTP proxies for loopback RPC endpoints."""
+    parsed = urlparse(rpc_url)
+    if requests is not None and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        session = requests.Session()
+        session.trust_env = False
+        return Web3(Web3.HTTPProvider(rpc_url, session=session))
+    return Web3(Web3.HTTPProvider(rpc_url))
 
 
 class DetectorService:
@@ -18,7 +34,7 @@ class DetectorService:
         vault_abi: Optional[list] = None,
     ):
         self.detector = AnomalyDetector()
-        self.w3 = Web3(Web3.HTTPProvider(web3_provider_url)) if web3_provider_url else None
+        self.w3 = create_web3(web3_provider_url) if web3_provider_url else None
         self.account = Account.from_key(detector_private_key) if detector_private_key else None
         self.vault_address = Web3.to_checksum_address(vault_address) if vault_address else None
         self.vault_contract = (
@@ -42,6 +58,7 @@ class DetectorService:
         success: bool,
         reason: str = "",
         is_labeled_attack: bool = False,
+        tx_hash: str = "",
     ) -> Dict[str, Any]:
         """
         Processes a transaction event, checks anomaly thresholds, and triggers freeze if warranted.
@@ -51,7 +68,7 @@ class DetectorService:
             self.metrics["blocked_operations"] += 1
 
         should_freeze, freeze_reason = self.detector.record_attempt(
-            tx_hash="",
+            tx_hash=tx_hash,
             sender=sender,
             dest=dest,
             value_wei=value_wei,
@@ -87,11 +104,14 @@ class DetectorService:
         tx = self.vault_contract.functions.freezeAgent(reason).build_transaction({
             "from": self.account.address,
             "nonce": nonce,
-            "gas": 150000,
+            "gas": 200000,
             "gasPrice": gas_price,
             "chainId": self.w3.eth.chain_id,
         })
         signed = self.account.sign_transaction(tx)
-        tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
+        raw_tx = getattr(signed, "raw_transaction", None) or getattr(signed, "rawTransaction")
+        tx_hash = self.w3.eth.send_raw_transaction(raw_tx)
         receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash)
-        return receipt.transactionHash.hex()
+        if receipt["status"] != 1:
+            raise RuntimeError(f"freezeAgent transaction reverted on-chain: {Web3.to_hex(receipt['transactionHash'])}")
+        return Web3.to_hex(receipt["transactionHash"])
