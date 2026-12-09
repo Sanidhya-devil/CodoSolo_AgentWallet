@@ -71,6 +71,26 @@ interface IAgentVault {
     function execute(address dest, uint256 value, bytes calldata func) external;
     function executeByAgent(address dest, uint256 value, bytes calldata func) external returns (bytes memory);
     function executeBatch(address[] calldata dests, uint256[] calldata values, bytes[] calldata funcs) external;
+    function depositWithAuthorization(
+        address token,
+        address from,
+        uint256 amount,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external;
+    function depositWithPermit(
+        address token,
+        address from,
+        uint256 amount,
+        uint256 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external;
 
     // Recovery
     function requestRecovery(address proposedNewOwner, address proposedNewAgent) external returns (uint256 recoveryId);

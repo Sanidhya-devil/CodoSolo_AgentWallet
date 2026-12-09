@@ -1,0 +1,13 @@
+{
+  "chainId": 44005,
+  "rpcUrl": "https://rpc-test.qday.info",
+  "explorerUrl": "https://explorer-test.qday.info",
+  "vault": "",
+  "identity": "",
+  "reputation": "",
+  "tusd8": "0x456569838f1d43009A91ebA4263147Afd7233483",
+  "entryPoint": "",
+  "owner": "",
+  "agent": "",
+  "detector": ""
+}

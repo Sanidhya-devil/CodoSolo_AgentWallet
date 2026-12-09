@@ -4,6 +4,9 @@ pragma solidity ^0.8.24;
 import "./interfaces/IAgentVault.sol";
 import "./interfaces/IEntryPoint.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice EIP-3009 (USDC/tUSD8-style) signed transfer authorization interface
 interface IERC3009 {
@@ -29,6 +32,7 @@ interface IERC3009 {
  */
 contract AgentVault is IAgentVault, IAccount {
     using ECDSA for bytes32;
+    using SafeERC20 for IERC20;
 
     uint256 internal constant SIG_VALIDATION_FAILED = 1;
     uint256 internal constant SIG_VALIDATION_SUCCESS = 0;
@@ -41,6 +45,7 @@ contract AgentVault is IAgentVault, IAccount {
     string public constant AGENT_EXPIRED = "AGENT_EXPIRED";
     string public constant AGENT_FROZEN = "AGENT_FROZEN";
     string public constant AGENT_REVOKED = "AGENT_REVOKED";
+    string public constant AGENT_RECOVERED = "AGENT_RECOVERED";
     string public constant RECOVERY_PENDING = "RECOVERY_PENDING";
     string public constant RECOVERY_DELAY_ACTIVE = "RECOVERY_DELAY_ACTIVE";
     string public constant RECOVERY_VETOED = "RECOVERY_VETOED";
@@ -83,6 +88,7 @@ contract AgentVault is IAgentVault, IAccount {
     address[5] public guardians;
     mapping(address => bool) public isGuardian;
     uint256 public recoveryRequestCount;
+    uint256 public pendingRecoveryCount;
     mapping(uint256 => RecoveryRequest) public recoveryRequests;
     mapping(uint256 => mapping(address => bool)) public guardianApproved;
 
@@ -122,6 +128,7 @@ contract AgentVault is IAgentVault, IAccount {
         address[5] memory _guardians,
         uint256 _recoveryDelay
     ) {
+        require(address(_entryPoint) != address(0), "AgentVault: invalid entryPoint");
         require(_owner != address(0), "AgentVault: invalid owner");
         entryPoint = _entryPoint;
         owner = _owner;
@@ -133,6 +140,8 @@ contract AgentVault is IAgentVault, IAccount {
 
         for (uint256 i = 0; i < 5; i++) {
             require(_guardians[i] != address(0), "AgentVault: invalid guardian");
+            require(_guardians[i] != _owner, "AgentVault: guardian cannot be owner");
+            require(!isGuardian[_guardians[i]], "AgentVault: duplicate guardian");
             guardians[i] = _guardians[i];
             isGuardian[_guardians[i]] = true;
         }
@@ -165,6 +174,10 @@ contract AgentVault is IAgentVault, IAccount {
     }
 
     function setAgentKey(address _agentKey, uint256 _expiry) external override onlyOwner {
+        require(
+            agentStatus != AgentStatus.FROZEN && agentStatus != AgentStatus.RECOVERY_PENDING,
+            "AgentVault: cannot set key while frozen or recovery pending"
+        );
         require(_agentKey != address(0), "AgentVault: invalid agent key");
         require(_agentKey != owner, "AgentVault: agent key cannot be owner");
         agentKey = _agentKey;
@@ -215,13 +228,22 @@ contract AgentVault is IAgentVault, IAccount {
 
     function freezeAgent(string calldata reason) external override onlyDetectorOrOwner {
         require(agentStatus != AgentStatus.REVOKED, "AgentVault: cannot freeze revoked agent");
-        agentStatus = AgentStatus.FROZEN;
+        if (agentStatus == AgentStatus.RECOVERY_PENDING) {
+            // Preserve RECOVERY_PENDING containment while ensuring veto restores FROZEN
+            _statusBeforeRecovery = AgentStatus.FROZEN;
+        } else {
+            agentStatus = AgentStatus.FROZEN;
+        }
         emit AgentFrozen(reason, msg.sender);
     }
 
     function unfreezeAgent() external override onlyOwner {
-        require(agentStatus == AgentStatus.FROZEN, "AgentVault: agent is not frozen");
-        agentStatus = AgentStatus.ACTIVE;
+        if (agentStatus == AgentStatus.RECOVERY_PENDING && _statusBeforeRecovery == AgentStatus.FROZEN) {
+            _statusBeforeRecovery = agentKey == address(0) ? AgentStatus.REVOKED : AgentStatus.ACTIVE;
+        } else {
+            require(agentStatus == AgentStatus.FROZEN, "AgentVault: agent is not frozen");
+            agentStatus = AgentStatus.ACTIVE;
+        }
         emit AgentUnfrozen(msg.sender);
     }
 
@@ -243,7 +265,10 @@ contract AgentVault is IAgentVault, IAccount {
         require(msg.sender == address(entryPoint), "AgentVault: caller not EntryPoint");
 
         bytes32 ethHash = userOpHash.toEthSignedMessageHash();
-        address signer = ethHash.recover(userOp.signature);
+        (address signer, ECDSA.RecoverError recoverErr) = ethHash.tryRecover(userOp.signature);
+        if (recoverErr != ECDSA.RecoverError.NoError) {
+            return SIG_VALIDATION_FAILED;
+        }
 
         if (signer == owner) {
             _payPrefund(missingAccountFunds);
@@ -254,7 +279,7 @@ contract AgentVault is IAgentVault, IAccount {
             return SIG_VALIDATION_FAILED;
         }
 
-        // P0 FIX: Explicitly reject agent operations if RECOVERY_PENDING, FROZEN, REVOKED, or EXPIRED
+        // Explicitly reject agent operations if RECOVERY_PENDING, FROZEN, REVOKED, RECOVERED, or EXPIRED
         if (agentStatus == AgentStatus.RECOVERY_PENDING) {
             emit TransactionBlocked(RECOVERY_PENDING, address(0), 0);
             return SIG_VALIDATION_FAILED;
@@ -265,6 +290,10 @@ contract AgentVault is IAgentVault, IAccount {
         }
         if (agentStatus == AgentStatus.REVOKED) {
             emit TransactionBlocked(AGENT_REVOKED, address(0), 0);
+            return SIG_VALIDATION_FAILED;
+        }
+        if (agentStatus == AgentStatus.RECOVERED) {
+            emit TransactionBlocked(AGENT_RECOVERED, address(0), 0);
             return SIG_VALIDATION_FAILED;
         }
         if (block.timestamp > policy.agentExpiry && policy.agentExpiry != 0) {
@@ -461,6 +490,10 @@ contract AgentVault is IAgentVault, IAccount {
             emit TransactionBlocked(AGENT_REVOKED, dest, value);
             revert("AgentVault: AGENT_REVOKED");
         }
+        if (agentStatus == AgentStatus.RECOVERED) {
+            emit TransactionBlocked(AGENT_RECOVERED, dest, value);
+            revert("AgentVault: AGENT_RECOVERED");
+        }
         if (block.timestamp > policy.agentExpiry && policy.agentExpiry != 0) {
             emit TransactionBlocked(AGENT_EXPIRED, dest, value);
             revert("AgentVault: AGENT_EXPIRED");
@@ -550,7 +583,7 @@ contract AgentVault is IAgentVault, IAccount {
         return result;
     }
 
-    /// @notice Gasless top-up via EIP-3009 (tUSD8 on Aevum testnet)
+    /// @notice Gasless top-up via EIP-3009 (MockUSD8 / FiatTokenV2)
     function depositWithAuthorization(
         address token,
         address from,
@@ -561,7 +594,7 @@ contract AgentVault is IAgentVault, IAccount {
         uint8 v,
         bytes32 r,
         bytes32 s
-    ) external {
+    ) external override {
         IERC3009(token).receiveWithAuthorization(
             from,
             address(this),
@@ -573,6 +606,23 @@ contract AgentVault is IAgentVault, IAccount {
             r,
             s
         );
+        emit VaultDeposited(token, from, amount);
+    }
+
+    /// @notice Gasless top-up via EIP-2612 permit (real tUSD8 on Aevum testnet)
+    function depositWithPermit(
+        address token,
+        address from,
+        uint256 amount,
+        uint256 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external override {
+        require(token != address(0), "AgentVault: invalid token");
+        require(from != address(0), "AgentVault: invalid from");
+        IERC20Permit(token).permit(from, address(this), amount, deadline, v, r, s);
+        IERC20(token).safeTransferFrom(from, address(this), amount);
         emit VaultDeposited(token, from, amount);
     }
 
@@ -595,8 +645,8 @@ contract AgentVault is IAgentVault, IAccount {
         require(!usedOwnerApprovals[approvalHash], APPROVAL_ALREADY_USED);
 
         bytes32 ethHash = approvalHash.toEthSignedMessageHash();
-        address signer = ethHash.recover(ownerSignature);
-        require(signer == owner, INVALID_OWNER_APPROVAL);
+        (address signer, ECDSA.RecoverError recoverErr) = ethHash.tryRecover(ownerSignature);
+        require(recoverErr == ECDSA.RecoverError.NoError && signer == owner, INVALID_OWNER_APPROVAL);
 
         usedOwnerApprovals[approvalHash] = true;
 
@@ -673,6 +723,7 @@ contract AgentVault is IAgentVault, IAccount {
             if (agentStatus != AgentStatus.RECOVERY_PENDING) {
                 _statusBeforeRecovery = agentStatus;
             }
+            pendingRecoveryCount += 1;
             agentStatus = AgentStatus.RECOVERY_PENDING;
         }
     }
@@ -684,10 +735,13 @@ contract AgentVault is IAgentVault, IAccount {
         require(!req.vetoed, "AgentVault: already vetoed");
 
         req.vetoed = true;
-        if (agentStatus == AgentStatus.RECOVERY_PENDING) {
-            agentStatus = (_statusBeforeRecovery == AgentStatus.FROZEN || _statusBeforeRecovery == AgentStatus.REVOKED)
-                ? _statusBeforeRecovery
-                : (agentKey == address(0) ? AgentStatus.REVOKED : AgentStatus.ACTIVE);
+        if (req.thresholdMetTimestamp != 0) {
+            if (pendingRecoveryCount > 0) {
+                pendingRecoveryCount -= 1;
+            }
+            if (pendingRecoveryCount == 0 && agentStatus == AgentStatus.RECOVERY_PENDING) {
+                agentStatus = _statusBeforeRecovery;
+            }
         }
 
         emit RecoveryVetoed(recoveryId, msg.sender);
@@ -703,6 +757,9 @@ contract AgentVault is IAgentVault, IAccount {
         require(block.timestamp >= req.thresholdMetTimestamp + recoveryDelay, RECOVERY_DELAY_ACTIVE);
 
         req.executed = true;
+        if (pendingRecoveryCount > 0) {
+            pendingRecoveryCount -= 1;
+        }
 
         if (req.proposedNewOwner != address(0)) {
             owner = req.proposedNewOwner;
@@ -710,12 +767,21 @@ contract AgentVault is IAgentVault, IAccount {
 
         // Revoke old compromised agent key and provision new key if provided
         agentKey = req.proposedNewAgent;
+        AgentStatus postRecoveryStatus;
         if (req.proposedNewAgent != address(0)) {
-            agentStatus = AgentStatus.ACTIVE;
+            postRecoveryStatus = AgentStatus.ACTIVE;
             emit AgentKeySet(req.proposedNewAgent, policy.agentExpiry);
         } else {
-            agentStatus = AgentStatus.RECOVERED;
+            postRecoveryStatus = AgentStatus.RECOVERED;
             emit AgentRevoked(msg.sender);
+        }
+
+        if (pendingRecoveryCount > 0) {
+            // Keep agent blocked while another threshold-met recovery remains pending
+            _statusBeforeRecovery = postRecoveryStatus;
+            agentStatus = AgentStatus.RECOVERY_PENDING;
+        } else {
+            agentStatus = postRecoveryStatus;
         }
 
         emit RecoveryExecuted(recoveryId, req.proposedNewOwner, req.proposedNewAgent);

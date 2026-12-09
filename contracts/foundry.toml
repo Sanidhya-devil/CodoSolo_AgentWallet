@@ -9,6 +9,12 @@ via_ir = true
 cbor_metadata = false
 bytecode_hash = "none"
 
+fs_permissions = [
+    { access = "read-write", path = "../deployments.json" },
+    { access = "read-write", path = "../deployments.local.json" },
+    { access = "read-write", path = ".." }
+]
+
 remappings = [
     "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
     "forge-std/=lib/forge-std/src/"
