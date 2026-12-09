@@ -7,12 +7,48 @@ from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from typing import Optional, List, Dict, Any
+import json
+import os
 import time
 import re
 
 from .db import get_db, init_db
 from .auth import hash_password, verify_password, create_access_token, decode_access_token
 from detector.rules import AnomalyDetector
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEPLOYMENTS_PATH = os.path.join(REPO_ROOT, "deployments.json")
+
+
+def load_deployments() -> Dict[str, Any]:
+    """Loads root deployments.json metadata if present; returns empty dict otherwise."""
+    if os.path.exists(DEPLOYMENTS_PATH):
+        try:
+            with open(DEPLOYMENTS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def get_default_vault_address() -> str:
+    """Returns deployed vault address from deployments.json, or '' if undeployed."""
+    return str(load_deployments().get("vault") or "")
+
+
+def get_default_owner_address() -> str:
+    """Returns deployed owner address from deployments.json, or '' if undeployed."""
+    return str(load_deployments().get("owner") or "")
+
+
+def get_default_chain_id() -> int:
+    """Returns configured chainId from deployments.json, defaulting to Aevum Testnet (44005)."""
+    try:
+        return int(load_deployments().get("chainId") or 44005)
+    except (TypeError, ValueError):
+        return 44005
 
 # Initialize database on startup
 init_db()
@@ -75,7 +111,7 @@ class ActivityCreateRequest(BaseModel):
     details: Optional[str] = None
     tx_hash: Optional[str] = None
     block_number: Optional[int] = None
-    chain_id: Optional[int] = 31337
+    chain_id: Optional[int] = None
     is_on_chain: Optional[int] = 0
     event_name: Optional[str] = None
 
@@ -88,17 +124,17 @@ class AlertCreateRequest(BaseModel):
 
 
 class PolicyUpdateRequest(BaseModel):
-    vault_address: str = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+    vault_address: Optional[str] = None
     per_tx_cap_eth: float
     daily_cap_eth: float
     tx_hash: Optional[str] = None
     is_on_chain: Optional[int] = 0
-    chain_id: Optional[int] = 44005
+    chain_id: Optional[int] = None
 
 
 class DetectorEvaluateRequest(BaseModel):
-    sender: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
-    dest: str = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+    sender: str = ""
+    dest: str = ""
     amount_tusd8: float = 0.0
     success: bool = True
     reason: Optional[str] = ""
@@ -121,9 +157,14 @@ def get_current_user(authorization: Optional[str] = Header(None)):
     if not payload:
         raise HTTPException(status_code=401, detail="Token is expired or invalid")
 
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token payload invalid")
+
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, email, username, wallet_address, role, created_at FROM users WHERE id = ?", (payload["sub"],))
+    cursor.execute("SELECT id, email, username, wallet_address, role, created_at FROM users WHERE id = ?", (user_id,))
     row = cursor.fetchone()
     conn.close()
 
@@ -141,9 +182,13 @@ def get_optional_user(authorization: Optional[str] = Header(None)):
     payload = decode_access_token(token)
     if not payload:
         return None
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        return None
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, email, username, wallet_address, role, created_at FROM users WHERE id = ?", (payload["sub"],))
+    cursor.execute("SELECT id, email, username, wallet_address, role, created_at FROM users WHERE id = ?", (user_id,))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
@@ -265,7 +310,7 @@ def create_activity(req: ActivityCreateRequest, current_user: dict = Depends(get
         req.details,
         req.tx_hash,
         req.block_number,
-        req.chain_id or 31337,
+        req.chain_id if req.chain_id is not None else get_default_chain_id(),
         req.is_on_chain or 0,
         req.event_name,
     ))
@@ -310,26 +355,30 @@ def create_alert(req: AlertCreateRequest, current_user: dict = Depends(get_curre
 # Policy Management Endpoints
 # -----------------------------------------------------------------------------
 @app.get("/api/policy")
-def get_policy(vault_address: str = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512", user: Optional[dict] = Depends(get_optional_user)):
+def get_policy(vault_address: Optional[str] = None, user: Optional[dict] = Depends(get_optional_user)):
+    resolved_vault = vault_address if vault_address is not None else get_default_vault_address()
+    default_owner = get_default_owner_address()
+
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT vault_address, owner_address, status, per_tx_cap_eth, daily_cap_eth, created_at
     FROM vaults
     WHERE vault_address = ?
-    """, (vault_address,))
+    """, (resolved_vault,))
     row = cursor.fetchone()
     if not row:
-        cursor.execute("""
-        INSERT INTO vaults (vault_address, owner_address, status, per_tx_cap_eth, daily_cap_eth)
-        VALUES (?, ?, 'ACTIVE', 0.1, 0.3)
-        """, (vault_address, "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"))
-        conn.commit()
+        if resolved_vault:
+            cursor.execute("""
+            INSERT INTO vaults (vault_address, owner_address, status, per_tx_cap_eth, daily_cap_eth)
+            VALUES (?, ?, 'ACTIVE', 0.1, 0.3)
+            """, (resolved_vault, default_owner))
+            conn.commit()
         conn.close()
         return {
             "success": True,
-            "vault_address": vault_address,
-            "owner_address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+            "vault_address": resolved_vault,
+            "owner_address": default_owner,
             "status": "ACTIVE",
             "per_tx_cap_eth": 0.1,
             "daily_cap_eth": 0.3,
@@ -350,21 +399,25 @@ def update_policy(req: PolicyUpdateRequest, current_user: dict = Depends(get_cur
     if req.per_tx_cap_eth > req.daily_cap_eth:
         raise HTTPException(status_code=400, detail="perTxCap cannot exceed dailyCap")
 
+    resolved_vault = req.vault_address if req.vault_address is not None else get_default_vault_address()
+    default_owner = get_default_owner_address()
+    resolved_chain_id = req.chain_id or get_default_chain_id()
+
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM vaults WHERE vault_address = ?", (req.vault_address,))
+    cursor.execute("SELECT id FROM vaults WHERE vault_address = ?", (resolved_vault,))
     exists = cursor.fetchone()
     if exists:
         cursor.execute("""
         UPDATE vaults
         SET per_tx_cap_eth = ?, daily_cap_eth = ?
         WHERE vault_address = ?
-        """, (req.per_tx_cap_eth, req.daily_cap_eth, req.vault_address))
+        """, (req.per_tx_cap_eth, req.daily_cap_eth, resolved_vault))
     else:
         cursor.execute("""
         INSERT INTO vaults (vault_address, owner_address, status, per_tx_cap_eth, daily_cap_eth)
         VALUES (?, ?, 'ACTIVE', ?, ?)
-        """, (req.vault_address, "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", req.per_tx_cap_eth, req.daily_cap_eth))
+        """, (resolved_vault, default_owner, req.per_tx_cap_eth, req.daily_cap_eth))
 
     cursor.execute("""
     INSERT INTO activity_logs (
@@ -373,15 +426,15 @@ def update_policy(req: PolicyUpdateRequest, current_user: dict = Depends(get_cur
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        req.vault_address,
-        user.get("email") if user else "VaultOwner",
-        req.vault_address,
+        resolved_vault,
+        current_user.get("email") if current_user else "VaultOwner",
+        resolved_vault,
         0.0,
         "ALLOWED",
         "POLICY_UPDATED",
         f"tUSD8 policy limits updated: perTxCap=${req.per_tx_cap_eth:.2f} tUSD8, dailyCap=${req.daily_cap_eth:.2f} tUSD8",
         req.tx_hash,
-        req.chain_id or 44005,
+        resolved_chain_id,
         req.is_on_chain or 0,
         "PolicyUpdated"
     ))
@@ -391,7 +444,7 @@ def update_policy(req: PolicyUpdateRequest, current_user: dict = Depends(get_cur
 
     return {
         "success": True,
-        "vault_address": req.vault_address,
+        "vault_address": resolved_vault,
         "per_tx_cap_eth": req.per_tx_cap_eth,
         "daily_cap_eth": req.daily_cap_eth,
         "message": "Policy successfully updated and persisted in SQLite database."
@@ -412,7 +465,7 @@ def detector_status():
 
 
 @app.post("/api/detector/evaluate")
-def detector_evaluate(req: DetectorEvaluateRequest):
+def detector_evaluate(req: DetectorEvaluateRequest, current_user: dict = Depends(get_current_user)):
     if req.reset:
         anomaly_detector.reset()
         return {

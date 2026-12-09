@@ -3,11 +3,16 @@ cache/
 artifacts/
 typechain-types/
 dist/
+dashboard/dist/
+deployments.local.json
 .env
+.env.*
+!.env.example
 *.log
 .DS_Store
 out/
 broadcast/
+contracts/broadcast/
 cache_forge/
 __pycache__/
 *.pyc

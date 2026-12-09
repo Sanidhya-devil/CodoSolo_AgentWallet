@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pydantic
+bcrypt
+pyjwt
+web3
+eth-account
+python-dotenv
+httpx
