@@ -31,8 +31,9 @@ contract ERC8004Identity is ERC721URIStorage, Ownable {
     error NotAgentOwner(uint256 agentId, address caller);
     error AgentNotFound(uint256 agentId);
 
-    constructor() ERC721("ERC8004 Trustless Agent", "AGENT") Ownable(msg.sender) {
+    constructor() ERC721("ERC8004 Trustless Agent", "AGENT") Ownable() {
         _nextAgentId = 1;
+        _transferOwnership(msg.sender);
     }
 
     /**

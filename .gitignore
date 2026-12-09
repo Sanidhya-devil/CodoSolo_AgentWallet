@@ -11,3 +11,7 @@ broadcast/
 cache_forge/
 __pycache__/
 *.pyc
+*.db
+*.jwt_secret
+backend/agentvault.db
+backend/.jwt_secret

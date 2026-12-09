@@ -4,7 +4,6 @@ pragma solidity ^0.8.24;
 import "./interfaces/IAgentVault.sol";
 import "./interfaces/IEntryPoint.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 
 /// @notice EIP-3009 (USDC/tUSD8-style) signed transfer authorization interface
 interface IERC3009 {
@@ -30,7 +29,6 @@ interface IERC3009 {
  */
 contract AgentVault is IAgentVault, IAccount {
     using ECDSA for bytes32;
-    using MessageHashUtils for bytes32;
 
     uint256 internal constant SIG_VALIDATION_FAILED = 1;
     uint256 internal constant SIG_VALIDATION_SUCCESS = 0;

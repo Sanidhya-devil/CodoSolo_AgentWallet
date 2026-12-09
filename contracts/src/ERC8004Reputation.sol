@@ -47,7 +47,9 @@ contract ERC8004Reputation is Ownable {
     error InvalidScore(uint8 score);
     error ZeroAddress();
 
-    constructor() Ownable(msg.sender) {}
+    constructor() Ownable() {
+        _transferOwnership(msg.sender);
+    }
 
     /**
      * @notice Give verifiable feedback for an agent's task execution

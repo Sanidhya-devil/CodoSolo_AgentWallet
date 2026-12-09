@@ -5,7 +5,7 @@ libs = ["lib", "node_modules"]
 evm_version = "shanghai"
 solc_version = "0.8.24"
 optimizer = false
-via_ir = false
+via_ir = true
 cbor_metadata = false
 bytecode_hash = "none"
 

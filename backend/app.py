@@ -5,7 +5,7 @@ Provides authentication, user management, and persistent activity logging with o
 
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from typing import Optional, List, Dict, Any
 import time
 import re
@@ -35,7 +35,6 @@ ALLOWED_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -51,6 +50,14 @@ class SignupRequest(BaseModel):
     password: str
     wallet_address: Optional[str] = None
     role: Optional[str] = "owner"
+    
+    @field_validator('role')
+    @classmethod
+    def validate_role(cls, v: Optional[str]) -> str:
+        allowed_roles = {"owner", "agent", "viewer"}
+        if v and v not in allowed_roles:
+            raise ValueError(f"Role must be one of: {', '.join(allowed_roles)}")
+        return v or "owner"
 
 
 class LoginRequest(BaseModel):
@@ -339,7 +346,7 @@ def get_policy(vault_address: str = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
 
 
 @app.post("/api/policy")
-def update_policy(req: PolicyUpdateRequest, user: Optional[dict] = Depends(get_optional_user)):
+def update_policy(req: PolicyUpdateRequest, current_user: dict = Depends(get_current_user)):
     if req.per_tx_cap_eth > req.daily_cap_eth:
         raise HTTPException(status_code=400, detail="perTxCap cannot exceed dailyCap")
 

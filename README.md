@@ -4,7 +4,7 @@
 [![EVM Target](https://img.shields.io/badge/EVM-Shanghai%20Safe-10b981?style=flat-square)](https://qday.info)
 [![Stablecoin](https://img.shields.io/badge/Settlement-tUSD8%20(6%20Decimals)-3b82f6?style=flat-square)](https://explorer-test.qday.info/token/0x456569838f1d43009A91ebA4263147Afd7233483)
 [![Agent Identity](https://img.shields.io/badge/Standard-ERC--8004%20Trustless%20Agents-8b5cf6?style=flat-square)](https://eips.ethereum.org/EIPS/eip-8004)
-[![Foundry Tests](https://img.shields.io/badge/Foundry%20Tests-7%2F7%20Passing-success?style=flat-square)](contracts/test/AevumAgentVault.t.sol)
+[![Foundry Tests](https://img.shields.io/badge/Foundry%20Tests-9%2F9%20Passing-success?style=flat-square)](contracts/test/AevumAgentVault.t.sol)
 [![Attack Containment](https://img.shields.io/badge/Attacks%20Contained-6%2F6%20(100%25)-emerald?style=flat-square)](agent/run_scenarios.py)
 
 > **Built for DoraHacks: QDay Aevum Builder Challenge #1**  
@@ -150,15 +150,17 @@ forge test -v
 
 Expected output:
 ```
-Ran 7 tests for test/AevumAgentVault.t.sol:AevumAgentVaultTest
-[PASS] test_BenignPayment_Allowed() (gas: 150335)
-[PASS] test_DailyCapDrain_Blocked() (gas: 270937)
-[PASS] test_DetectorAutoFreeze_Contained() (gas: 105311)
-[PASS] test_ERC8004_IdentityAndReputation() (gas: 564263)
-[PASS] test_GaslessDeposit_WithAuthorization() (gas: 178300)
-[PASS] test_Overspend_Blocked() (gas: 68878)
-[PASS] test_UnapprovedRecipient_Blocked() (gas: 66401)
-Suite result: ok. 7 passed; 0 failed; 0 skipped
+Ran 9 tests for test/AevumAgentVault.t.sol:AevumAgentVaultTest
+[PASS] test_BenignPayment_Allowed() (gas: 168975)
+[PASS] test_DailyCapDrain_Blocked() (gas: 312327)
+[PASS] test_DetectorAutoFreeze_Contained() (gas: 115013)
+[PASS] test_ERC8004_IdentityAndReputation() (gas: 583513)
+[PASS] test_GaslessDeposit_WithAuthorization() (gas: 196616)
+[PASS] test_Overspend_Blocked() (gas: 79582)
+[PASS] test_UnapprovedRecipient_Blocked() (gas: 73974)
+[PASS] test_VetoRecovery_PreservesFrozenStatus() (gas: 478411)
+[PASS] test_ZeroTokenPolicy_BlocksTransfers() (gas: 124771)
+Suite result: ok. 9 passed; 0 failed; 0 skipped
 ```
 
 ### 2. Verify Strict Shanghai EVM Compatibility
@@ -250,7 +252,7 @@ CodoSolo_AgentWallet/
 │   │   ├── interfaces/              # IAgentVault, IERC8004Identity, IERC8004Reputation
 │   │   └── mocks/                   # MockUSD8 (6 decimals + EIP-3009), MockUniswapRouter
 │   ├── test/
-│   │   └── AevumAgentVault.t.sol    # Comprehensive Foundry test suite (7 tests)
+│   │   └── AevumAgentVault.t.sol    # Comprehensive Foundry test suite (9 tests)
 │   ├── script/
 │   │   └── DeployAevum.s.sol        # Turnkey Aevum testnet deployment script
 │   └── foundry.toml                 # Shanghai EVM configuration
