@@ -5,10 +5,11 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 jobs:
   smart-contract-tests:
-    name: Smart Contract Tests (Foundry)
+    name: Smart Contract Tests (Foundry & Hardhat)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,11 +21,20 @@ jobs:
         with:
           version: nightly
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: contracts/package-lock.json
+
       - name: Install Dependencies
         run: |
           cd contracts
           npm ci
-          forge install foundry-rs/forge-std --no-commit
+          if [ ! -d "lib/forge-std/src" ]; then
+            forge install foundry-rs/forge-std --no-commit
+          fi
 
       - name: Compile Contracts
         run: |
@@ -42,11 +52,18 @@ jobs:
           cd contracts
           forge test -vv
 
+      - name: Run Hardhat Test Suite
+        run: |
+          cd contracts
+          npx hardhat test
+
   python-tests:
-    name: Python Attack Scenarios & Benchmarks
+    name: Python Backend & Anvil Attack Scenarios
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -62,29 +79,99 @@ jobs:
         run: |
           cd contracts
           npm ci
-          forge install foundry-rs/forge-std --no-commit
+          if [ ! -d "lib/forge-std/src" ]; then
+            forge install foundry-rs/forge-std --no-commit
+          fi
 
       - name: Install Python Dependencies
         run: |
-          pip install web3 eth-account python-dotenv
+          if [ -f backend/requirements.txt ]; then
+            pip install -r backend/requirements.txt
+          else
+            pip install fastapi uvicorn pydantic bcrypt pyjwt web3 eth-account python-dotenv
+          fi
+          pip install httpx
+
+      - name: Verify Backend FastAPI App & Auth Gates
+        run: |
+          python - <<'EOF'
+          from fastapi.testclient import TestClient
+          from backend.app import app
+
+          client = TestClient(app)
+
+          health = client.get("/api/health")
+          assert health.status_code == 200, health.text
+
+          bad_role = client.post("/api/auth/signup", json={
+              "email": "badrole@example.com",
+              "username": "badrole",
+              "password": "password123",
+              "role": "admin",
+          })
+          assert bad_role.status_code == 422, bad_role.text
+
+          unauth_policy = client.post("/api/policy", json={
+              "vault_address": "0x0000000000000000000000000000000000000001",
+              "per_tx_cap_eth": 0.1,
+              "daily_cap_eth": 0.3,
+          })
+          assert unauth_policy.status_code == 401, unauth_policy.text
+
+          unauth_eval = client.post("/api/detector/evaluate", json={
+              "amount_tusd8": 1.0,
+              "success": True,
+          })
+          assert unauth_eval.status_code == 401, unauth_eval.text
+
+          signup = client.post("/api/auth/signup", json={
+              "email": "ci-owner@example.com",
+              "username": "ci-owner",
+              "password": "password123",
+              "role": "owner",
+          })
+          assert signup.status_code == 200, signup.text
+          token = signup.json()["token"]
+          headers = {"Authorization": f"Bearer {token}"}
+
+          auth_policy = client.post("/api/policy", headers=headers, json={
+              "vault_address": "0x0000000000000000000000000000000000000001",
+              "per_tx_cap_eth": 0.1,
+              "daily_cap_eth": 0.3,
+          })
+          assert auth_policy.status_code == 200, auth_policy.text
+
+          auth_eval = client.post("/api/detector/evaluate", headers=headers, json={
+              "amount_tusd8": 1.0,
+              "success": True,
+          })
+          assert auth_eval.status_code == 200, auth_eval.text
+          print("Backend API smoke checks passed.")
+          EOF
 
       - name: Run Attack Scenarios (Local Anvil)
         run: |
-          # Start anvil in background
-          anvil --chain-id 31337 --block-time 1 &
+          set -euo pipefail
+          anvil --chain-id 31337 --host 127.0.0.1 --port 8545 &
           ANVIL_PID=$!
-          sleep 3
-          
-          # Deploy contracts to anvil
+          trap 'kill $ANVIL_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null
+
           cd contracts
-          forge script script/DeployAevum.s.sol:DeployAevum --rpc-url http://localhost:8545 --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 --broadcast -vvv
-          
-          # Run Python scenarios against local deployment
+          forge script script/DeployAevum.s.sol:DeployAevum \
+            --rpc-url http://127.0.0.1:8545 \
+            --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 \
+            --broadcast -vvv
+
           cd ..
-          python -m agent.run_scenarios
-          
-          # Cleanup
-          kill $ANVIL_PID
+          RPC_URL=http://127.0.0.1:8545 python -m agent.run_scenarios
 
   dashboard-build:
     name: Build Dashboard
@@ -113,35 +200,73 @@ jobs:
   live-testnet:
     name: Live Aevum Testnet Verification
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     env:
       AEVUM_RPC_URL: https://rpc-test.qday.info
-      OWNER_PRIVATE_KEY: ${{ secrets.OWNER_PRIVATE_KEY }}
-      AGENT_PRIVATE_KEY: ${{ secrets.AGENT_PRIVATE_KEY }}
-      DETECTOR_PRIVATE_KEY: ${{ secrets.DETECTOR_PRIVATE_KEY }}
-      GUARDIAN_1_PRIVATE_KEY: ${{ secrets.GUARDIAN_1_PRIVATE_KEY }}
-      GUARDIAN_2_PRIVATE_KEY: ${{ secrets.GUARDIAN_2_PRIVATE_KEY }}
-      GUARDIAN_3_PRIVATE_KEY: ${{ secrets.GUARDIAN_3_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check Live Testnet Secrets
+        id: check_secrets
+        env:
+          OWNER_PRIVATE_KEY: ${{ secrets.OWNER_PRIVATE_KEY }}
+          AGENT_PRIVATE_KEY: ${{ secrets.AGENT_PRIVATE_KEY }}
+          DETECTOR_PRIVATE_KEY: ${{ secrets.DETECTOR_PRIVATE_KEY }}
+        run: |
+          if [ -n "$OWNER_PRIVATE_KEY" ] && [ -n "$AGENT_PRIVATE_KEY" ] && [ -n "$DETECTOR_PRIVATE_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Live testnet keys (OWNER_PRIVATE_KEY, AGENT_PRIVATE_KEY, DETECTOR_PRIVATE_KEY) are not configured; skipping live mutating verification."
+          fi
+
+      - name: Non-Mutating Check of Deployments & Evidence
+        if: steps.check_secrets.outputs.configured == 'false'
+        run: |
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+
+          deployments_path = Path("deployments.json")
+          assert deployments_path.exists(), "deployments.json is missing"
+          data = json.loads(deployments_path.read_text(encoding="utf-8"))
+          assert data.get("chainId") == 44005, f"Unexpected chainId: {data.get('chainId')}"
+          vault = data.get("vault", "")
+          print(f"deployments.json valid (chainId=44005, vault={'set: ' + vault if vault else 'pending Phase 0 deploy'}).")
+
+          evidence_path = Path("ONCHAIN_EVIDENCE.md")
+          assert evidence_path.exists(), "ONCHAIN_EVIDENCE.md is missing"
+          print("ONCHAIN_EVIDENCE.md present. Live testnet verification skipped cleanly because secrets are not configured.")
+          EOF
+
       - name: Set up Python
+        if: steps.check_secrets.outputs.configured == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install Dependencies
+      - name: Install Python Dependencies
+        if: steps.check_secrets.outputs.configured == 'true'
         run: |
           pip install web3 eth-account python-dotenv
 
       - name: Run Live Testnet Verification
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          OWNER_PRIVATE_KEY: ${{ secrets.OWNER_PRIVATE_KEY }}
+          AGENT_PRIVATE_KEY: ${{ secrets.AGENT_PRIVATE_KEY }}
+          DETECTOR_PRIVATE_KEY: ${{ secrets.DETECTOR_PRIVATE_KEY }}
+          GUARDIAN_1_PRIVATE_KEY: ${{ secrets.GUARDIAN_1_PRIVATE_KEY }}
+          GUARDIAN_2_PRIVATE_KEY: ${{ secrets.GUARDIAN_2_PRIVATE_KEY }}
+          GUARDIAN_3_PRIVATE_KEY: ${{ secrets.GUARDIAN_3_PRIVATE_KEY }}
+          GUARDIAN_4_PRIVATE_KEY: ${{ secrets.GUARDIAN_4_PRIVATE_KEY }}
+          GUARDIAN_5_PRIVATE_KEY: ${{ secrets.GUARDIAN_5_PRIVATE_KEY }}
         run: |
           python test_live_aevum.py
-        continue-on-error: true  # Don't fail CI if keys not configured
 
       - name: Upload On-Chain Evidence
+        if: steps.check_secrets.outputs.configured == 'true' && success()
         uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: onchain-evidence
           path: ONCHAIN_EVIDENCE.md
@@ -152,17 +277,44 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Install Contract Dependencies
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Install Contract Dependencies & Build
         run: |
           cd contracts
           npm ci
+          if [ ! -d "lib/forge-std/src" ]; then
+            forge install foundry-rs/forge-std --no-commit
+          fi
+          forge build
 
-      - name: Run Slither
-        uses: crytic/slither-action@v0.3.0
-        with:
-          target: contracts/src
-          args: --exclude-informational --exclude-low --detect reentrancy,uninitialized-state,tx-origin,unchecked-low-level-call
+      - name: Install Slither & Solc
+        run: |
+          pip install slither-analyzer solc-select
+          solc-select install 0.8.24
+          solc-select use 0.8.24
+
+      - name: Run Slither Static Analysis
+        run: |
+          cd contracts
+          slither . \
+            --compile-force-framework foundry \
+            --filter-paths "test/|script/|lib/|node_modules/" \
+            --exclude-dependencies \
+            --exclude-informational \
+            --exclude-low \
+            --detect reentrancy-eth,uninitialized-state,tx-origin,controlled-delegatecall,suicidal
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

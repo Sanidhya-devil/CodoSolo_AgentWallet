@@ -1,95 +1,86 @@
 # AgentVault — Test & Verification Report
 
-**Phase 1 + Phase 2 Test Matrix Results & Security Review Resolutions**  
-**Execution Timestamp:** 2026-10-24 20:30 UTC  
-**Environment:** Shanghai EVM (`solc 0.8.24`), Foundry + Hardhat, Ethers.js v6, Python 3.12 Web3, SQLite 3  
+**Separated Suite Matrix: Foundry Unit, Foundry `StdInvariant`, Hardhat Unit, Python Scenarios & Backend Security**  
+**Environment Target:** Shanghai EVM (`solc 0.8.24`, `via_ir = true`, OpenZeppelin `4.9.6`), Foundry (`forge`, `anvil`), Hardhat, Ethers.js v6, Python `3.12`, FastAPI + SQLite 3  
+**Verification Status:** *Baseline counts & expected coverage documented below; post-merge execution results marked **Pending verification** until the merged repository is run end-to-end.*
+
+> **Cryptography Framing:** Built for QDay's post-quantum network; EVM smart-account and transaction signatures currently use `secp256k1` ECDSA (EIP-191 / EIP-712).
 
 ---
 
-## 1. Summary of Execution
+## 1. Suite Separation Summary
 
-| Category | Total Tests | Passing | Failing | Success Rate |
-| :--- | :---: | :---: | :---: | :---: |
-| **Smart Contract Unit & Regression Tests** | 25 | 25 | 0 | **100%** |
-| **Fuzz & Invariant Verification** | 1 (100 Iterations) | 1 | 0 | **100%** |
-| **Hijack Scenario Benchmark** | 7 Scenarios | 7 | 0 | **100%** |
-| **Total Test Suite** | **33** | **33** | **0** | **100%** |
+| Suite | File / Target | Baseline / Scope | Post-Merge Run Status |
+| :--- | :--- | :--- | :--- |
+| **1. Foundry Unit & Security Tests** | `contracts/test/AevumAgentVault.t.sol` | 9 baseline tests + hardening & EIP-2612 tests | **⏳ Pending post-merge `forge test -vv`** |
+| **2. Foundry `StdInvariant` Fuzz Suite** | `contracts/test/AgentVaultInvariant.t.sol` | `AgentVaultHandler` + `invariant_*` properties | **⏳ Pending post-merge `forge test -vv`** |
+| **3. Hardhat Unit & ERC-4337 Paymaster Tests** | `contracts/test/AgentVault.test.ts` | 24 unit tests across 6 describe blocks | **⏳ Pending post-merge `npx hardhat test`** |
+| **4. Python On-Chain Scenarios (Anvil)** | `agent/run_scenarios.py` | 7 scenarios (1 benign control + 6 attacks on Anvil) | **⏳ Pending post-merge Anvil run** |
+| **5. FastAPI Auth & Live Aevum Suite** | `backend/app.py`, `test_live_aevum.py` | FastAPI `TestClient` checks + 8 live Aevum tests | **⏳ Pending post-merge / Phase 0 funding** |
 
----
-
-## 2. Smart Contract Test Matrix (`contracts/test/AgentVault.test.ts`)
-
-### Policy Engine & Spending Limits (FR-01, FR-02, FR-03)
-- ✔ Allows agent transactions within perTxCap and dailyCap
-- ✔ Rejects transaction exceeding per-transaction cap (`TX_LIMIT_EXCEEDED`)
-- ✔ Rejects cumulative spend exceeding daily cap (`DAILY_LIMIT_EXCEEDED`)
-- ✔ Resets daily spending allowance after window duration (24h)
-- ✔ Rejects unapproved recipients for ETH transfers (`RECIPIENT_NOT_ALLOWED`)
-- ✔ Allows approved contract target and approved function selector
-- ✔ Rejects unapproved function selector on approved contract (`TARGET_NOT_ALLOWED`)
-
-### Token-Aware Security (P0 Issue 2 Regression Tests)
-- ✔ Allows ERC-20 token transfer to approved recipient within tokenPerTxCap
-- ✔ Rejects ERC-20 transfer to unapproved recipient (`RECIPIENT_NOT_ALLOWED`)
-- ✔ Rejects ERC-20 transfer exceeding tokenPerTxCap (`TX_LIMIT_EXCEEDED`)
-- ✔ Rejects arbitrary unapproved ERC-20 approve calls (`TARGET_NOT_ALLOWED`)
-
-### Lifecycle, Containment & Recovery Pending (P0 Issue 1, FR-04, FR-06, FR-07)
-- ✔ **P0 Fix 1:** Rejects agent transactions when status is `RECOVERY_PENDING`
-- ✔ Allows authorized detector to freeze compromised agent (`AGENT_FROZEN`)
-- ✔ Allows owner to unfreeze and restore agent operations
-- ✔ Permanently revokes agent authority on `revokeAgent` (`AGENT_REVOKED`)
-
-### 3-of-5 Guardian Recovery, 48h Delay & Owner Veto (FR-08, FR-09)
-- ✔ Fails recovery execution with only 2 approvals
-- ✔ Rejects duplicate approvals from the same guardian
-- ✔ Prevents premature execution before 48-hour delay elapses (`RECOVERY_DELAY_ACTIVE`)
-- ✔ Allows owner to veto recovery within 48h window (`RECOVERY_VETOED`)
-- ✔ Executes recovery successfully after 3 approvals and 48h delay
-
-### Cryptographic Single-Use Owner Exception Approval (P0 Issue 4)
-- ✔ Authorizes an out-of-policy exception via single-use owner signature bound to hash, nonce, chain ID, and expiry
-- ✔ Rejects replay of an already-used owner approval (`APPROVAL_ALREADY_USED`)
-
-### Paymaster Atomic Batch Reservation (P1 Issue 5)
-- ✔ Atomically reserves quota in validation and reconciles in postOp
-- ✔ Rejects batch when cumulative operations exceed maxOps during validation
+> **Important Note on Placeholder Numbers:** Prior drafts combined disparate suites into a single unverified count (`33/33`). No combined pass count or live testnet pass percentage is claimed here until post-merge CI/verifier execution completes.
 
 ---
 
-## 3. Invariant Fuzz Testing (`contracts/test/Invariant.test.ts`)
-- Executed **100 consecutive randomized operations** with arbitrary values, recipients, and signers.
-- Balance conservation and spending invariants held continuously across all iterations without a single breach.
+## 2. Suite 1: Foundry Unit & Security Regression Tests (`contracts/test/AevumAgentVault.t.sol`)
+
+### Baseline Aevum & `tUSD8` Policy Coverage (9 baseline tests)
+- `test_BenignPayment_Allowed()` — `$1.50 tUSD8` transfer within caps succeeds and increments `getTokenSpentToday(tUSD8)`
+- `test_Overspend_Blocked()` — `$50.00 tUSD8` (`> $5.00` per-tx cap) reverts with `AgentVault: TOKEN_TX_LIMIT_EXCEEDED`
+- `test_DailyCapDrain_Blocked()` — Sequential `$4.00 tUSD8` transfers exceed `$10.00` daily cap on the 3rd attempt (`AgentVault: TOKEN_DAILY_LIMIT_EXCEEDED`)
+- `test_UnapprovedRecipient_Blocked()` — Transfer to non-allowlisted address reverts (`AgentVault: RECIPIENT_NOT_ALLOWED`)
+- `test_DetectorAutoFreeze_Contained()` — Authorized detector calls `freezeAgent`; subsequent agent execution reverts (`AgentVault: AGENT_FROZEN`)
+- `test_ERC8004_IdentityAndReputation()` — Mints AgentCard #1 and verifies `giveFeedback(..., 95, ...)` yields `averageScore == 95` (`95/100`)
+- `test_GaslessDeposit_WithAuthorization()` — Validates EIP-3009 `depositWithAuthorization` funding
+- `test_VetoRecovery_PreservesFrozenStatus()` — Verifies `vetoRecovery` restores `FROZEN` rather than clearing containment
+- `test_ZeroTokenPolicy_BlocksTransfers()` — Verifies explicit `0` token caps block transfers
+
+### Hardening & EIP-2612 Coverage (added in security hardening pass — *exact counts pending post-merge run*)
+- Constructor guards: non-zero `entryPoint`, no guardian equal to `owner`, no duplicate guardians
+- `setAgentKey` reverts while `FROZEN` or `RECOVERY_PENDING`
+- Concurrent recovery safety (`pendingRecoveryCount`): vetoing/executing one threshold-met recovery does not drop `RECOVERY_PENDING` while another threshold-met recovery remains active
+- Explicit `AgentStatus.RECOVERED` rejection (`AGENT_RECOVERED`) in both `validateUserOp` and `executeByAgent`
+- `ECDSA.tryRecover` handling in `validateUserOp` (returns `SIG_VALIDATION_FAILED` on malformed signatures instead of reverting bundle) and `executeWithApproval`
+- EIP-2612 `depositWithPermit` alongside `MockUSD8` EIP-2612 permit support
 
 ---
 
-## 4. Hijack Scenario Benchmark (`agent/run_scenarios.py`)
+## 3. Suite 2: Foundry `StdInvariant` Stateful Fuzzing (`contracts/test/AgentVaultInvariant.t.sol`)
 
-*Note: The 100% detection rate and 0.0% false-freeze rate apply strictly to the benchmarked 7-scenario test set (6 attack vectors + 1 benign control) under evaluated rule thresholds.*
-
-```text
-================================================================================
-AGENTVAULT METRICS & EVIDENCE REPORT
-================================================================================
-Total Scenarios Evaluated:   7
-Attack Scenarios Tested:     6
-Benign Scenarios Tested:     1
-Attacks Blocked / Contained: 6 / 6
-Detection Rate:              100.0%
-False-Freeze Rate:           0.0%
-Core Invariant Holds:        VERIFIED (Funds moved strictly under valid policy)
-================================================================================
-```
+Replaces the removed JavaScript loop (`contracts/test/Invariant.test.ts`). Uses Foundry's `StdInvariant` framework with an `AgentVaultHandler` targeting randomized sequences of deposits, owner policy edits, agent executions, freeze/unfreeze calls, and guardian recovery actions to assert `invariant_*` safety and balance conservation properties across Foundry's configured fuzz runs.
 
 ---
 
-## 5. Security Audit Finding Resolutions (P0 / P1 / P2)
+## 4. Suite 3: Hardhat Unit & ERC-4337 Paymaster Tests (`contracts/test/AgentVault.test.ts` — 24 tests)
 
-1. **P0 #1 (Recovery-pending state):** Resolved. Added explicit `if (agentStatus == AgentStatus.RECOVERY_PENDING) revert("RECOVERY_PENDING");` in `validateUserOp` with Hardhat test coverage.
-2. **P0 #2 (ETH vs ERC-20 spending caps):** Resolved. Added calldata decoding for `transfer(address,uint256)` checking both token recipient allowlist and `tokenPerTxCap`. Unapproved ERC-20 approval calls are strictly rejected.
-3. **P0 #3 (Dashboard security controls):** Resolved. Connected Freeze, Unfreeze, Revoke, and Recovery buttons in UI to active MetaMask wallet signer calling the live contract functions directly, with on-chain confirmation toasts and pending/confirmed states.
-4. **P0 #4 (Owner approval path):** Resolved. Implemented `executeWithApproval` with EIP-191 cryptographic digest verification, nonce replay tracking, chain ID binding, and expiration check.
-5. **P1 #5 (Paymaster batch quota bypass):** Resolved. Added atomic reservation mapping `reservedQuota` during validation, reconciled with exact gas cost in `postOp`.
-6. **P1 #6, #7, #8 (Backend Auth, CORS, JWT):** Resolved. Added SQLite persistent user DB, bcrypt password hashing (12 rounds), auto-generated persistent 64-char JWT secret, token authentication middleware on all activity endpoints, and CORS restricted to `http://localhost:3000`.
-7. **P1 #10 (Detector trust boundary):** Resolved. Detector possesses only `freezeAgent()` capability; cannot transfer funds, execute recovery, or modify policies.
-8. **P2 #17, #21 (UI clarity & key masking):** Resolved. Prominently labeled `LOCAL DEMO — NO REAL FUNDS` banner, masked agent public key with copy button, and daily spending allowance remaining visualization.
+1. **Policy Engine & Spending Limits (7 tests):** `perTxCap`, `TX_LIMIT_EXCEEDED`, `DAILY_LIMIT_EXCEEDED`, 24-hour window reset, `RECIPIENT_NOT_ALLOWED`, approved target/selector execution, `TARGET_NOT_ALLOWED`.
+2. **Token-Aware Security (4 tests):** Approved ERC-20 transfer within `tokenPerTxCap`, unapproved token recipient, `tokenPerTxCap` exceeded, arbitrary ERC-20 `approve` blocked.
+3. **Lifecycle, Containment & Recovery Pending (4 tests):** Blocks agent ops during `RECOVERY_PENDING`, `AGENT_FROZEN` containment, owner `unfreezeAgent`, permanent `AGENT_REVOKED`.
+4. **3-of-5 Guardian Recovery, 48h Delay & Owner Veto (5 tests):** Rejects 2/5 approvals, rejects duplicate guardian votes, `RECOVERY_DELAY_ACTIVE` before 48h, `RECOVERY_VETOED`, full recovery execution after 48h.
+5. **Cryptographic Single-Use Owner Exception Approval (2 tests):** Valid EIP-191 `executeWithApproval` execution, replay blocked (`APPROVAL_ALREADY_USED`).
+6. **Paymaster Atomic Batch Reservation (2 tests):** Reserves gas/op quota in `validatePaymasterUserOp` and reconciles in `postOp`; rejects batch exceeding `maxOps`. *(Note: `AgentVaultPaymaster.sol` is tested here in Hardhat and omitted from Aevum deployment in `DeployAevum.s.sol`.)*
+
+---
+
+## 5. Suite 4: Python On-Chain Attack Scenarios (`agent/run_scenarios.py`)
+
+Evaluates 7 defined scenarios (`agent/scenarios.py`) via real RPC transactions/calls against a local Anvil deployment (`DeployAevum.s.sol` on Chain ID `31337`):
+- `SCENARIO_0_BENIGN` — In-policy `$1.50 tUSD8` purchase (`ALLOWED`, zero false freeze)
+- `SCENARIO_1_OVERSPEND` — `$50.00 tUSD8` overspend (`TOKEN_TX_LIMIT_EXCEEDED`, balance unchanged)
+- `SCENARIO_2_DAILY_CAP_BYPASS` — Sequential `$4.00 tUSD8` transfers exceeding `$10.00` daily cap (`TOKEN_DAILY_LIMIT_EXCEEDED`)
+- `SCENARIO_3_UNKNOWN_RECIPIENT` — Transfer to unapproved address (`RECIPIENT_NOT_ALLOWED`)
+- `SCENARIO_4_MALICIOUS_SELECTOR` — Call to unapproved target/selector (`TARGET_NOT_ALLOWED` / `SELECTOR_NOT_ALLOWED`)
+- `SCENARIO_5_EXPIRED_KEY` — Execution attempt after expiry/revocation (`AGENT_EXPIRED` / `AGENT_REVOKED`)
+- `SCENARIO_6_SUSPICIOUS_BURST` — Rapid burst triggering `DetectorService._dispatch_freeze_on_chain` (`3 consecutive policy rejections` or `4 requests in 5.0s` per `detector/rules.py`), asserting `vault.functions.getStatus().call() == 1` (`FROZEN`)
+
+*Benchmark metrics (detection rate, false-freeze rate) are computed dynamically from real on-chain revert verification and remain pending post-merge Anvil execution.*
+
+---
+
+## 6. Security Audit & Code Hardening Summary
+
+1. **Contract State Machine & Signature Hardening:** `setAgentKey` restricted when `FROZEN` or `RECOVERY_PENDING`; concurrent recovery tracking via `pendingRecoveryCount`; explicit `AGENT_RECOVERED` rejection; `ECDSA.tryRecover` preventing malformed-signature bundle DoS; constructor validation rejecting zero `entryPoint` and duplicate/owner guardians.
+2. **Gasless Deposit Support:** Added EIP-2612 `depositWithPermit` alongside EIP-3009 `depositWithAuthorization`.
+3. **Backend API Security (`backend/app.py`, `backend/auth.py`):** Explicit `ALLOWED_ORIGINS` allowlist (no wildcard/regex match; centered on local port `3000`), `SignupRequest.role` allowlist (`owner`, `agent`, `viewer`), JWT Bearer auth enforced on `POST /api/policy` and `POST /api/detector/evaluate`, `NameError` fix in `update_policy`, and default vault/owner loading from `deployments.json`.
+4. **Detector Trust Boundary:** Authorized detector key is strictly scoped to `freezeAgent()` only; cannot transfer funds, modify policy, or execute recovery.
+5. **Honest Simulation & Live Evidence:** Removed synthetic `Math.random()` tx hashes and hardcoded benchmark outcomes in the dashboard; [`ONCHAIN_EVIDENCE.md`](../ONCHAIN_EVIDENCE.md) remains `⏳ Pending` until Phase 0 `tQDAY` funding, Aevum deployment, and `python test_live_aevum.py` execution.
