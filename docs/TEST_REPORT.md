@@ -2,7 +2,7 @@
 
 **Separated Suite Matrix: Foundry Unit, Foundry `StdInvariant`, Hardhat Unit, Python Scenarios, Backend Security & Dashboard Build**  
 **Environment Target:** Shanghai EVM (`solc 0.8.24`, `optimizer = true`, `optimizer_runs = 1000`, `via_ir = false`, OpenZeppelin `4.9.6`), Foundry (`forge`, `anvil`), Hardhat, Ethers.js v6, Python `3.12`, FastAPI + SQLite 3, Vite + TypeScript  
-**Verification Status:** *Post-merge verification completed on `main` (`918498b`) for Foundry unit & `StdInvariant` suites, Shanghai bytecode check, Hardhat unit suite, Python backend/scenario unit tests, and Dashboard build. Live Anvil E2E (`agent/run_scenarios.py`) and Phase 0 / Phase 1.5 Aevum testnet runs (`test_live_aevum.py`) remain **⏳ Pending**.*
+**Verification Status:** *Full local verification completed (`forge test -vv`, `check-shanghai.mjs`, `npx hardhat test`, `python -m unittest`, `anvil` + `DeployAevum.s.sol` + `agent.run_scenarios`, and `dashboard` TypeScript/Vite build + live browser QA). Phase 0 / Phase 1.5 live Aevum Testnet (`44005`) deployment and `test_live_aevum.py` runs remain **⏳ Pending**.*
 
 > **Cryptography Framing:** Built for QDay's post-quantum network; EVM smart-account and transaction signatures currently use `secp256k1` ECDSA (EIP-191 / EIP-712).
 
@@ -10,15 +10,15 @@
 
 ## 1. Suite Separation Summary
 
-| Suite | File / Target | Scope / Count | Post-Merge Status (`main` `918498b`) |
+| Suite | File / Target | Scope / Count | Verified Status |
 | :--- | :--- | :--- | :--- |
 | **1. Foundry Unit & Security Tests** | `contracts/test/AevumAgentVault.t.sol` | 24 tests (9 baseline + 15 hardening / EIP-2612 / `DeployAevum` tests) | **✅ 24/24 passed** (`forge test -vv`) |
 | **2. Foundry `StdInvariant` Fuzz Suite** | `contracts/test/AgentVaultInvariant.t.sol` | `AgentVaultHandler` + 7 `invariant_*` checks (`256 runs`, `128,000 calls`, `0 reverts`) | **✅ 1/1 suite passed** (`forge test -vv`) |
 | **3. Shanghai EVM Bytecode Check** | `contracts/scripts/check-shanghai.mjs out` | Scans Foundry `out/` artifacts for forbidden Cancun opcodes | **✅ 64 bytecode blobs checked — Shanghai-safe** |
 | **4. Hardhat Unit & ERC-4337 Paymaster Tests** | `contracts/test/AgentVault.test.ts` | 24 tests across 6 describe blocks (`36` Solidity files compiled) | **✅ 24/24 passing** (`npx hardhat test`) |
 | **5. Python Backend & Scenario Unit Tests** | `backend/test_app.py`, `agent/test_run_scenarios.py` | Auth/role validation, `/api/policy` & `/api/detector/evaluate` auth, `discover_deployments`, `DetectorService`, `test_live_aevum` helpers | **✅ 10/10 passed** (`python -m unittest ... -v`) |
-| **6. Dashboard Typecheck & Build** | `dashboard/` (`npx tsc --noEmit`, `npm run build`) | TypeScript check & Vite bundle (`1722` modules) | **✅ Passed** |
-| **7. Python On-Chain Scenarios (Live Anvil E2E)** | `agent/run_scenarios.py` + `anvil` + `DeployAevum.s.sol` | 7 scenarios (1 benign control + 6 live on-chain revert/freeze checks on `31337`) | **⏳ Pending** *(awaiting unsandboxed Anvil E2E run / CI)* |
+| **6. Dashboard Typecheck & Build** | `dashboard/` (`npx tsc --noEmit`, `npm run build`) | TypeScript check & Vite bundle (`1722` modules) + live browser QA | **✅ Passed** |
+| **7. Python On-Chain Scenarios (Live Anvil E2E)** | `agent/run_scenarios.py` + `anvil` + `DeployAevum.s.sol` | 7 scenarios (1 benign control + 6 live on-chain revert/freeze checks on `31337`) | **✅ 7/7 Passed** (`6/6` blocked, `100.0%` detection, `0.0%` false freeze) |
 | **8. Live Aevum Testnet Suite** | `test_live_aevum.py` | 8 live signed transactions on Chain ID `44005` | **⏳ Pending Phase 0 `tQDAY` funding & deploy** |
 
 ---
@@ -69,27 +69,27 @@ Executed via `npx hardhat test` (`Compiled 36 Solidity files`, **24 passing**):
 
 ---
 
-## 5. Suite 4: Python Unit Tests (`10/10` Passed) & Live Anvil E2E Scenarios (`⏳ Pending`)
+## 5. Suite 4: Python Unit Tests (`10/10` Passed) & Live Anvil E2E Scenarios (`7/7` Passed)
 
 ### Backend & Scenario Unit Suite (`python -m unittest backend.test_app agent.test_run_scenarios -v`)
-- **Result:** **10/10 passed** (`5.246s`), verifying:
+- **Result:** **10/10 passed** (`3.428s`), verifying:
   - Signup role validation (`owner` / `agent` / `viewer` allowlist)
   - `POST /api/policy` `401` unauthenticated / `200` authenticated, `deployments.json` defaults, and `current_user.get("email")` `NameError` fix
   - `POST /api/detector/evaluate` `401` unauthenticated / `200` authenticated + 3-rejection freeze trigger
   - Strict `ALLOWED_ORIGINS` (`localhost:3000`, etc.)
   - `discover_deployments`, `execute_expecting_revert`, `DetectorService`, and `test_live_aevum` helper logic
 
-### Python On-Chain Scenarios (`agent/run_scenarios.py` against local Anvil `31337` — **⏳ Pending**)
+### Python On-Chain Scenarios (`agent/run_scenarios.py` against local Anvil `31337` — **✅ 7/7 Passed**)
 Evaluates 7 defined scenarios (`agent/scenarios.py`) via real signed transactions/calls against a local Anvil deployment (`DeployAevum.s.sol` on Chain ID `31337`):
-- `SCENARIO_0_BENIGN` — In-policy `$1.50 tUSD8` purchase (`ALLOWED`, zero false freeze)
-- `SCENARIO_1_OVERSPEND` — `$50.00 tUSD8` overspend (`TOKEN_TX_LIMIT_EXCEEDED`, balance unchanged)
-- `SCENARIO_2_DAILY_CAP_BYPASS` — Sequential `$4.00 tUSD8` transfers exceeding `$10.00` daily cap (`TOKEN_DAILY_LIMIT_EXCEEDED`)
-- `SCENARIO_3_UNKNOWN_RECIPIENT` — Transfer to unapproved address (`RECIPIENT_NOT_ALLOWED`)
-- `SCENARIO_4_MALICIOUS_SELECTOR` — Call to unapproved target/selector (`TARGET_NOT_ALLOWED` / `SELECTOR_NOT_ALLOWED`)
-- `SCENARIO_5_EXPIRED_KEY` — Execution attempt after expiry/revocation (`AGENT_EXPIRED` / `AGENT_REVOKED`)
+- `SCENARIO_0_BENIGN` — In-policy `$1.50 tUSD8` purchase (`ON-CHAIN ALLOWED & NOT FROZEN`, zero false freeze)
+- `SCENARIO_1_OVERSPEND` — `$50.00 tUSD8` overspend (`ON-CHAIN REVERT TX_LIMIT_EXCEEDED`, `status=0`, balance unchanged)
+- `SCENARIO_2_DAILY_CAP_BYPASS` — Sequential `$4.00 tUSD8` transfers exceeding `$10.00` daily cap (`2 allowed, 2 ON-CHAIN REVERT with DAILY_LIMIT_EXCEEDED`)
+- `SCENARIO_3_UNKNOWN_RECIPIENT` — Transfer to unapproved address (`ON-CHAIN REVERT RECIPIENT_NOT_ALLOWED`, `status=0`)
+- `SCENARIO_4_MALICIOUS_SELECTOR` — Call to unapproved target/selector (`ON-CHAIN REVERT TARGET_NOT_ALLOWED & SELECTOR_NOT_ALLOWED`)
+- `SCENARIO_5_EXPIRED_KEY` — Execution attempt after expiry (`ON-CHAIN REVERT AGENT_EXPIRED`, `status=0`)
 - `SCENARIO_6_SUSPICIOUS_BURST` — Rapid burst triggering `DetectorService._dispatch_freeze_on_chain` (`3 consecutive policy rejections` or `4 requests in 5.0s` per `detector/rules.py`), asserting `vault.functions.getStatus().call() == 1` (`FROZEN`)
 
-*Live Anvil end-to-end execution (`anvil --chain-id 31337` + `DeployAevum.s.sol` + `python -m agent.run_scenarios`) and Phase 0/1.5 Aevum Testnet verification (`python test_live_aevum.py`) remain **⏳ Pending**.*
+*Benchmark result on live Anvil (`31337`): **6/6 attacks blocked/contained (100.0% detection rate, 0.0% false-freeze rate)**. Phase 0/1.5 live Aevum Testnet verification (`python test_live_aevum.py`) remains **⏳ Pending**.*
 
 ---
 
