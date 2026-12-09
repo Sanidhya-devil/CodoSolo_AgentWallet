@@ -1,55 +1,51 @@
 /// <reference types="vite/client" />
 import { useState, useEffect, useCallback } from 'react';
 import { ethers } from 'ethers';
+import {
+  CONTRACTS,
+  DEPLOYMENT_ROLES,
+  AEVUM_RPC,
+  AEVUM_EXPLORER,
+  AEVUM_CHAIN_ID,
+} from '../deployments';
 
-// Contract Addresses (Aevum Testnet - Chain ID 44005)
-// Override via .env (VITE_VAULT_ADDRESS, VITE_IDENTITY_ADDRESS, VITE_REPUTATION_ADDRESS, VITE_TUSD8_ADDRESS)
-export const CONTRACTS = {
-  VAULT: import.meta.env.VITE_VAULT_ADDRESS || "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-  IDENTITY: import.meta.env.VITE_IDENTITY_ADDRESS || "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  REPUTATION: import.meta.env.VITE_REPUTATION_ADDRESS || "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-  TUSD8: import.meta.env.VITE_TUSD8_ADDRESS || "0x456569838f1d43009A91ebA4263147Afd7233483",
-} as const;
+export { CONTRACTS, DEPLOYMENT_ROLES, AEVUM_RPC, AEVUM_EXPLORER, AEVUM_CHAIN_ID };
 
-export const AEVUM_RPC = import.meta.env.VITE_AEVUM_RPC_URL || "https://rpc-test.qday.info";
-export const AEVUM_CHAIN_ID = 44005;
-
-// CORS-friendly RPC fallback (if main RPC blocks browser)
-const RPC_FALLBACKS = [
-  "https://rpc-test.qday.info",
-  "https://aevum-testnet.rpc.caldera.xyz/http",
-];
+const IPFS_GATEWAY_BASE = 'https://ipfs.io/ipfs/';
+const METADATA_FETCH_TIMEOUT_MS = 3000;
 
 // ABIs for read-only calls
 const VAULT_READ_ABI = [
-  "function getStatus() external view returns (uint8)",
-  "function getSpentToday() external view returns (uint256)",
-  "function getTokenSpentToday(address token) external view returns (uint256)",
-  "function owner() external view returns (address)",
-  "function agentKey() external view returns (address)",
-  "function authorizedDetector() external view returns (address)",
-  "function tokenPerTxCap(address token) external view returns (uint256)",
-  "function tokenDailyCap(address token) external view returns (uint256)",
-  "function policy() external view returns (uint256 perTxCap, uint256 dailyCap, uint256 spentInWindow, uint256 windowStart, uint256 windowDuration, uint256 agentExpiry)",
-  "function allowedRecipients(address) external view returns (bool)",
-  "function allowedTargets(address) external view returns (bool)",
+  'function getStatus() external view returns (uint8)',
+  'function getSpentToday() external view returns (uint256)',
+  'function getTokenSpentToday(address token) external view returns (uint256)',
+  'function owner() external view returns (address)',
+  'function agentKey() external view returns (address)',
+  'function authorizedDetector() external view returns (address)',
+  'function tokenPerTxCap(address token) external view returns (uint256)',
+  'function tokenDailyCap(address token) external view returns (uint256)',
+  'function policy() external view returns (uint256 perTxCap, uint256 dailyCap, uint256 spentInWindow, uint256 windowStart, uint256 windowDuration, uint256 agentExpiry)',
+  'function allowedRecipients(address) external view returns (bool)',
+  'function allowedTargets(address) external view returns (bool)',
+  'function recoveryRequestCount() external view returns (uint256)',
+  'event RecipientApprovalUpdated(address indexed recipient, bool allowed)',
 ];
 
 const ERC20_READ_ABI = [
-  "function balanceOf(address owner) external view returns (uint256)",
-  "function symbol() external view returns (string)",
-  "function decimals() external view returns (uint8)",
+  'function balanceOf(address owner) external view returns (uint256)',
+  'function symbol() external view returns (string)',
+  'function decimals() external view returns (uint8)',
 ];
 
 const IDENTITY_READ_ABI = [
-  "function totalAgents() external view returns (uint256)",
-  "function getAgent(uint256 agentId) external view returns (address owner, string agentUri, bool active, uint64 registeredAt)",
-  "function tokenURI(uint256 tokenId) external view returns (string)",
-  "function ownerOf(uint256 tokenId) external view returns (address)",
+  'function totalAgents() external view returns (uint256)',
+  'function getAgent(uint256 agentId) external view returns (address owner, string agentUri, bool active, uint64 registeredAt)',
+  'function tokenURI(uint256 tokenId) external view returns (string)',
+  'function ownerOf(uint256 tokenId) external view returns (address)',
 ];
 
 const REPUTATION_READ_ABI = [
-  "function getSummary(uint256 agentId) external view returns (uint256 totalFeedback, uint256 averageScore, uint256 disputeCount)",
+  'function getSummary(uint256 agentId) external view returns (uint256 totalFeedback, uint256 averageScore, uint256 disputeCount)',
 ];
 
 // Types
@@ -57,8 +53,8 @@ export interface VaultState {
   status: 'ACTIVE' | 'FROZEN' | 'REVOKED' | 'EXPIRED' | 'RECOVERY_PENDING' | 'RECOVERED' | 'UNKNOWN';
   statusCode: number;
   spentToday: number; // in tUSD8 (6 decimals)
-  perTxCap: number;   // in tUSD8
-  dailyCap: number;   // in tUSD8
+  perTxCap: number; // in tUSD8
+  dailyCap: number; // in tUSD8
   vaultBalance: number; // in tUSD8
   owner: string;
   agentKey: string;
@@ -67,6 +63,8 @@ export interface VaultState {
   tusd8Decimals: number;
   agentExpiry: number;
   tQdayBalance: string;
+  allowedRecipients: string[];
+  recoveryRequestCount: number;
   lastUpdated: number;
   error?: string;
 }
@@ -81,6 +79,12 @@ export interface AgentInfo {
   trustScore: number;
   feedbackCount: number;
   disputeCount: number;
+  metadataResolved: boolean;
+  isSample?: boolean;
+  description?: string;
+  endpoint?: string;
+  tools?: string[];
+  priceTusd8?: number;
 }
 
 export interface LiveDataState {
@@ -89,6 +93,15 @@ export interface LiveDataState {
   loading: boolean;
   isFallback: boolean;
   error?: string;
+}
+
+interface ParsedTokenMetadata {
+  metadataResolved: boolean;
+  name?: string;
+  description?: string;
+  endpoint?: string;
+  tools?: string[];
+  priceTusd8?: number;
 }
 
 // Status code mapping
@@ -101,24 +114,259 @@ const STATUS_MAP: Record<number, VaultState['status']> = {
   5: 'RECOVERED',
 };
 
-// Default agent metadata (fallback when URI not accessible or contracts not yet deployed)
-const AGENT_METADATA: Record<number, { name: string; endpoint: string; tools: string[]; priceTusd8: number; defaultScore: number; defaultFeedback: number; defaultDisputes: number }> = {
-  1: { name: "InferenceOracle Agent", endpoint: "https://oracle.aevum-agents.io/mcp", tools: ["market_predict", "sentiment_scoring", "news_rag"], priceTusd8: 1.50, defaultScore: 95, defaultFeedback: 12, defaultDisputes: 0 },
-  2: { name: "CodeAuditor Pro Agent", endpoint: "https://audit.aevum-agents.io/mcp", tools: ["slither_ast", "invariant_fuzz", "shanghai_check"], priceTusd8: 3.00, defaultScore: 92, defaultFeedback: 8, defaultDisputes: 0 },
-  3: { name: "HighRisk Arbitrage Bot", endpoint: "https://arbitrage.unverified-agents.xyz", tools: ["flashloan_drain", "mempool_snipe"], priceTusd8: 25.00, defaultScore: 34, defaultFeedback: 5, defaultDisputes: 3 },
-};
+// Clearly labeled sample agents shown ONLY when ERC-8004 Identity contract is not yet deployed
+const SAMPLE_AGENTS: AgentInfo[] = [
+  {
+    id: 1,
+    name: 'Sample Agent #1 (Inference Demo)',
+    owner: '0x1000000000000000000000000000000000000001',
+    uri: 'sample://not-on-chain/agent-1',
+    active: true,
+    registeredAt: 0,
+    trustScore: 0,
+    feedbackCount: 0,
+    disputeCount: 0,
+    metadataResolved: false,
+    isSample: true,
+    priceTusd8: 1.5,
+  },
+  {
+    id: 2,
+    name: 'Sample Agent #2 (Audit Demo)',
+    owner: '0x1000000000000000000000000000000000000002',
+    uri: 'sample://not-on-chain/agent-2',
+    active: true,
+    registeredAt: 0,
+    trustScore: 0,
+    feedbackCount: 0,
+    disputeCount: 0,
+    metadataResolved: false,
+    isSample: true,
+    priceTusd8: 3.0,
+  },
+  {
+    id: 3,
+    name: 'Sample Agent #3 (High-Price Policy Test)',
+    owner: '0x1000000000000000000000000000000000000003',
+    uri: 'sample://not-on-chain/agent-3',
+    active: false,
+    registeredAt: 0,
+    trustScore: 0,
+    feedbackCount: 0,
+    disputeCount: 0,
+    metadataResolved: false,
+    isSample: true,
+    priceTusd8: 25.0,
+  },
+];
 
-const FALLBACK_AGENTS: AgentInfo[] = [1, 2, 3].map((id) => ({
-  id,
-  name: AGENT_METADATA[id].name,
-  owner: id === 1 ? "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" : id === 2 ? "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" : "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-  uri: `ipfs://erc8004-agent-${id}`,
-  active: id !== 3,
-  registeredAt: 0,
-  trustScore: AGENT_METADATA[id].defaultScore,
-  feedbackCount: AGENT_METADATA[id].defaultFeedback,
-  disputeCount: AGENT_METADATA[id].defaultDisputes,
-}));
+function decodeBase64Utf8(b64: string): string {
+  const binary = atob(b64.trim());
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function extractMetadataFields(raw: unknown): ParsedTokenMetadata {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { metadataResolved: false };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined;
+  const description =
+    typeof obj.description === 'string' && obj.description.trim()
+      ? obj.description.trim()
+      : undefined;
+
+  let endpoint: string | undefined;
+  if (typeof obj.endpoint === 'string' && obj.endpoint.trim()) {
+    endpoint = obj.endpoint.trim();
+  } else if (Array.isArray(obj.endpoints) && obj.endpoints.length > 0) {
+    const first = obj.endpoints[0] as Record<string, unknown> | undefined;
+    if (first && typeof first.endpoint === 'string' && first.endpoint.trim()) {
+      endpoint = first.endpoint.trim();
+    }
+  }
+
+  let tools: string[] | undefined;
+  const rawTools = Array.isArray(obj.tools)
+    ? obj.tools
+    : Array.isArray(obj.capabilities)
+    ? obj.capabilities
+    : null;
+  if (rawTools) {
+    const cleaned = rawTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+    if (cleaned.length > 0) tools = cleaned;
+  }
+
+  let priceTusd8: number | undefined;
+  const pricingObj =
+    obj.pricing && typeof obj.pricing === 'object'
+      ? (obj.pricing as Record<string, unknown>)
+      : null;
+  const candidatePrice =
+    obj.priceTusd8 ?? obj.price ?? pricingObj?.amount ?? pricingObj?.price;
+  if (typeof candidatePrice === 'number' && Number.isFinite(candidatePrice) && candidatePrice >= 0) {
+    priceTusd8 = candidatePrice;
+  } else if (typeof candidatePrice === 'string' && candidatePrice.trim().length > 0) {
+    const parsed = Number(candidatePrice.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      priceTusd8 = parsed;
+    }
+  }
+
+  return {
+    metadataResolved: true,
+    name,
+    description,
+    endpoint,
+    tools,
+    priceTusd8,
+  };
+}
+
+export async function parseTokenUriMetadata(uri: string): Promise<ParsedTokenMetadata> {
+  const trimmed = (uri || '').trim();
+  if (!trimmed) {
+    return { metadataResolved: false };
+  }
+
+  // 1. data:application/json;base64,...
+  const b64Match = trimmed.match(/^data:application\/json(?:;charset=[^;,]+)?;base64,(.+)$/i);
+  if (b64Match) {
+    try {
+      const jsonStr = decodeBase64Utf8(b64Match[1]);
+      return extractMetadataFields(JSON.parse(jsonStr));
+    } catch {
+      return { metadataResolved: false };
+    }
+  }
+
+  // 2. data:application/json,...
+  const rawDataMatch = trimmed.match(/^data:application\/json(?:;charset=[^;,]+)?,(.+)$/i);
+  if (rawDataMatch) {
+    try {
+      const payload = rawDataMatch[1];
+      let jsonStr = payload;
+      try {
+        jsonStr = decodeURIComponent(payload);
+      } catch {
+        jsonStr = payload;
+      }
+      return extractMetadataFields(JSON.parse(jsonStr));
+    } catch {
+      return { metadataResolved: false };
+    }
+  }
+
+  // 3. https:// or ipfs:// gateway with short timeout
+  let fetchUrl: string | null = null;
+  if (/^https:\/\//i.test(trimmed)) {
+    fetchUrl = trimmed;
+  } else if (/^ipfs:\/\//i.test(trimmed)) {
+    const cidPath = trimmed.replace(/^ipfs:\/\//i, '').replace(/^ipfs\//i, '');
+    if (cidPath) {
+      fetchUrl = `${IPFS_GATEWAY_BASE}${cidPath}`;
+    }
+  }
+
+  if (!fetchUrl) {
+    return { metadataResolved: false };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), METADATA_FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(fetchUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { metadataResolved: false };
+    }
+    const json = await res.json();
+    return extractMetadataFields(json);
+  } catch {
+    return { metadataResolved: false };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function syncAllowedRecipientsFromLogs(
+  vault: ethers.Contract,
+  provider: ethers.JsonRpcProvider,
+  ownerAddress: string
+): Promise<string[]> {
+  const candidates = new Set<string>();
+
+  try {
+    const filter = vault.filters.RecipientApprovalUpdated();
+    let events: Array<ethers.EventLog | ethers.Log> = [];
+    try {
+      events = await vault.queryFilter(filter, 0, 'latest');
+    } catch {
+      const latestBlock = await provider.getBlockNumber();
+      const fromBlock = Math.max(0, latestBlock - 50000);
+      events = await vault.queryFilter(filter, fromBlock, 'latest');
+    }
+
+    const sorted = [...events].sort((a, b) => {
+      if (a.blockNumber !== b.blockNumber) return a.blockNumber - b.blockNumber;
+      const txDiff = (a.transactionIndex ?? 0) - (b.transactionIndex ?? 0);
+      if (txDiff !== 0) return txDiff;
+      return (a.index ?? 0) - (b.index ?? 0);
+    });
+
+    const allowMap = new Map<string, boolean>();
+    for (const ev of sorted) {
+      const args = (ev as ethers.EventLog).args;
+      const recipient = args?.recipient ?? args?.[0];
+      const allowed = Boolean(args?.allowed ?? args?.[1]);
+      if (recipient && ethers.isAddress(recipient)) {
+        const checksummed = ethers.getAddress(recipient);
+        allowMap.set(checksummed, allowed);
+        candidates.add(checksummed);
+      }
+    }
+
+    if (ethers.isAddress(ownerAddress)) {
+      candidates.add(ethers.getAddress(ownerAddress));
+    }
+    if (DEPLOYMENT_ROLES.OWNER && ethers.isAddress(DEPLOYMENT_ROLES.OWNER)) {
+      candidates.add(ethers.getAddress(DEPLOYMENT_ROLES.OWNER));
+    }
+
+    const verified = await Promise.all(
+      Array.from(candidates).map(async (addr) => {
+        try {
+          const allowed = await vault.allowedRecipients(addr);
+          return allowed ? addr : null;
+        } catch {
+          return allowMap.get(addr) ? addr : null;
+        }
+      })
+    );
+
+    return verified.filter((addr): addr is string => addr !== null);
+  } catch (err) {
+    console.warn('Failed to sync RecipientApprovalUpdated logs:', err);
+    if (ethers.isAddress(ownerAddress)) {
+      try {
+        const ownerAllowed = await vault.allowedRecipients(ownerAddress);
+        if (ownerAllowed) return [ethers.getAddress(ownerAddress)];
+      } catch {
+        // Ignore read error
+      }
+    }
+    return [];
+  }
+}
 
 /**
  * Custom hook to fetch live on-chain data from Aevum testnet
@@ -137,20 +385,21 @@ export function useLiveContractData(pollInterval: number = 30000): LiveDataState
     return new ethers.JsonRpcProvider(AEVUM_RPC);
   }, []);
 
-  const fetchVaultData = useCallback(async () => {
+  const fetchVaultData = useCallback(async (): Promise<VaultState> => {
+    if (!CONTRACTS.VAULT || !ethers.isAddress(CONTRACTS.VAULT)) {
+      throw new Error(`Contracts not yet deployed on Aevum Testnet #${AEVUM_CHAIN_ID}`);
+    }
+
     const provider = getProvider();
     const vaultCode = await provider.getCode(CONTRACTS.VAULT);
     if (!vaultCode || vaultCode === '0x') {
-      throw new Error(
-        `No AgentVault contract deployed at ${CONTRACTS.VAULT.slice(0, 8)}...${CONTRACTS.VAULT.slice(-6)} on Aevum #${AEVUM_CHAIN_ID}. Running in local simulation mode.`
-      );
+      throw new Error(`Contracts not yet deployed on Aevum Testnet #${AEVUM_CHAIN_ID}`);
     }
 
-    // Initialize contracts
     const vault = new ethers.Contract(CONTRACTS.VAULT, VAULT_READ_ABI, provider);
-    const tusd8 = new ethers.Contract(CONTRACTS.TUSD8, ERC20_READ_ABI, provider);
+    const hasTusd8 = Boolean(CONTRACTS.TUSD8 && ethers.isAddress(CONTRACTS.TUSD8));
+    const tusd8 = hasTusd8 ? new ethers.Contract(CONTRACTS.TUSD8, ERC20_READ_ABI, provider) : null;
 
-    // Fetch all data in parallel
     const [
       statusCode,
       spentTodayWei,
@@ -164,20 +413,24 @@ export function useLiveContractData(pollInterval: number = 30000): LiveDataState
       tQdayBalanceWei,
       tusd8Symbol,
       tusd8Decimals,
+      recoveryReqCount,
     ] = await Promise.all([
       vault.getStatus(),
-      vault.getTokenSpentToday(CONTRACTS.TUSD8),
+      hasTusd8 ? vault.getTokenSpentToday(CONTRACTS.TUSD8) : Promise.resolve(0n),
       vault.policy(),
       vault.owner(),
       vault.agentKey(),
       vault.authorizedDetector(),
-      vault.tokenPerTxCap(CONTRACTS.TUSD8),
-      vault.tokenDailyCap(CONTRACTS.TUSD8),
-      tusd8.balanceOf(CONTRACTS.VAULT),
+      hasTusd8 ? vault.tokenPerTxCap(CONTRACTS.TUSD8) : Promise.resolve(0n),
+      hasTusd8 ? vault.tokenDailyCap(CONTRACTS.TUSD8) : Promise.resolve(0n),
+      tusd8 ? tusd8.balanceOf(CONTRACTS.VAULT).catch(() => 0n) : Promise.resolve(0n),
       provider.getBalance(CONTRACTS.VAULT),
-      tusd8.symbol(),
-      tusd8.decimals(),
+      tusd8 ? tusd8.symbol().catch(() => 'tUSD8') : Promise.resolve('tUSD8'),
+      tusd8 ? tusd8.decimals().catch(() => 6) : Promise.resolve(6),
+      vault.recoveryRequestCount().catch(() => 0n),
     ]);
+
+    const allowedRecipients = await syncAllowedRecipientsFromLogs(vault, provider, owner);
 
     const decimals = Number(tusd8Decimals);
     const divisor = 10n ** BigInt(decimals);
@@ -196,81 +449,94 @@ export function useLiveContractData(pollInterval: number = 30000): LiveDataState
       tusd8Decimals: decimals,
       agentExpiry: Number(policyData.agentExpiry),
       tQdayBalance: parseFloat(ethers.formatEther(tQdayBalanceWei)).toFixed(4),
+      allowedRecipients,
+      recoveryRequestCount: Number(recoveryReqCount),
       lastUpdated: Date.now(),
     };
   }, [getProvider]);
 
-  const fetchAgentsData = useCallback(async () => {
+  const fetchAgentsData = useCallback(async (): Promise<{ agents: AgentInfo[]; isFallback: boolean }> => {
     try {
+      if (!CONTRACTS.IDENTITY || !ethers.isAddress(CONTRACTS.IDENTITY)) {
+        return { agents: SAMPLE_AGENTS, isFallback: true };
+      }
+
       const provider = getProvider();
       const identityCode = await provider.getCode(CONTRACTS.IDENTITY);
       if (!identityCode || identityCode === '0x') {
-        return { agents: FALLBACK_AGENTS, isFallback: true };
+        return { agents: SAMPLE_AGENTS, isFallback: true };
       }
 
       const identity = new ethers.Contract(CONTRACTS.IDENTITY, IDENTITY_READ_ABI, provider);
-      const reputation = new ethers.Contract(CONTRACTS.REPUTATION, REPUTATION_READ_ABI, provider);
+      const hasReputation = Boolean(
+        CONTRACTS.REPUTATION && ethers.isAddress(CONTRACTS.REPUTATION)
+      );
+      const reputation = hasReputation
+        ? new ethers.Contract(CONTRACTS.REPUTATION, REPUTATION_READ_ABI, provider)
+        : null;
 
       const totalAgents = await identity.totalAgents();
       const count = Number(totalAgents);
 
-      if (count === 0) return { agents: FALLBACK_AGENTS, isFallback: true };
+      if (count === 0) {
+        return { agents: [], isFallback: false };
+      }
 
       const agents: AgentInfo[] = [];
 
-      // Fetch each agent's data
       for (let i = 1; i <= count; i++) {
         try {
-          const [agentData, repSummary] = await Promise.all([
+          const [agentData, tokenUri, repSummary] = await Promise.all([
             identity.getAgent(i),
-            reputation.getSummary(i).catch(() => [0n, 0n, 0n]), // Default if reputation not found
+            identity.tokenURI(i).catch(() => ''),
+            reputation
+              ? reputation.getSummary(i).catch(() => [0n, 0n, 0n])
+              : Promise.resolve([0n, 0n, 0n]),
           ]);
 
-          const [owner, uri, active, registeredAt] = agentData;
+          const [owner, agentUri, active, registeredAt] = agentData;
           const [feedbackCount, avgScore, disputeCount] = repSummary;
-
-          const metadata = AGENT_METADATA[i] || { 
-            name: `Agent #${i}`, 
-            endpoint: "Unknown", 
-            tools: [], 
-            priceTusd8: 0,
-            defaultScore: 0,
-            defaultFeedback: 0,
-            defaultDisputes: 0,
-          };
+          const rawUri = (typeof tokenUri === 'string' && tokenUri) || agentUri || '';
+          const parsed = await parseTokenUriMetadata(rawUri);
 
           agents.push({
             id: i,
-            name: metadata.name,
+            name: parsed.metadataResolved && parsed.name ? parsed.name : `Agent #${i}`,
             owner,
-            uri,
+            uri: rawUri,
             active,
             registeredAt: Number(registeredAt),
             trustScore: Number(avgScore),
             feedbackCount: Number(feedbackCount),
             disputeCount: Number(disputeCount),
+            metadataResolved: parsed.metadataResolved,
+            isSample: false,
+            description: parsed.description,
+            endpoint: parsed.endpoint,
+            tools: parsed.tools,
+            priceTusd8: parsed.priceTusd8,
           });
         } catch (err) {
           console.warn(`Failed to fetch agent ${i}:`, err);
         }
       }
 
-      return { agents: agents.length > 0 ? agents : FALLBACK_AGENTS, isFallback: agents.length === 0 };
+      return { agents, isFallback: false };
     } catch (error) {
       console.error('Failed to fetch agents data:', error);
-      return { agents: FALLBACK_AGENTS, isFallback: true };
+      return { agents: SAMPLE_AGENTS, isFallback: true };
     }
   }, [getProvider]);
 
   const refetch = useCallback(async () => {
-    setState(prev => ({ ...prev, loading: true, error: undefined }));
-    
+    setState((prev) => ({ ...prev, loading: true, error: undefined }));
+
     const [vaultRes, agentsRes] = await Promise.allSettled([
       fetchVaultData(),
       fetchAgentsData(),
     ]);
 
-    const agentsData = agentsRes.status === 'fulfilled' ? agentsRes.value.agents : FALLBACK_AGENTS;
+    const agentsData = agentsRes.status === 'fulfilled' ? agentsRes.value.agents : SAMPLE_AGENTS;
     const agentsFallback = agentsRes.status === 'fulfilled' ? agentsRes.value.isFallback : true;
 
     if (vaultRes.status === 'fulfilled') {
@@ -286,7 +552,10 @@ export function useLiveContractData(pollInterval: number = 30000): LiveDataState
         agents: agentsData,
         loading: false,
         isFallback: true,
-        error: vaultRes.reason instanceof Error ? vaultRes.reason.message : 'Failed to fetch on-chain data',
+        error:
+          vaultRes.reason instanceof Error
+            ? vaultRes.reason.message
+            : `Contracts not yet deployed on Aevum Testnet #${AEVUM_CHAIN_ID}`,
       });
     }
   }, [fetchVaultData, fetchAgentsData]);
@@ -294,7 +563,7 @@ export function useLiveContractData(pollInterval: number = 30000): LiveDataState
   // Initial fetch and polling
   useEffect(() => {
     refetch();
-    
+
     const interval = setInterval(refetch, pollInterval);
     return () => clearInterval(interval);
   }, [refetch, pollInterval]);
@@ -310,45 +579,54 @@ export function useContractWrite() {
   const [txStatus, setTxStatus] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
 
-  const executeWrite = useCallback(async (
-    contractAddress: string,
-    abi: any[],
-    functionName: string,
-    args: any[],
-    options?: { value?: bigint }
-  ) => {
-    if (typeof window === 'undefined' || !(window as any).ethereum) {
-      throw new Error('MetaMask not installed');
-    }
+  const executeWrite = useCallback(
+    async (
+      contractAddress: string,
+      abi: any[],
+      functionName: string,
+      args: any[],
+      options?: { value?: bigint }
+    ) => {
+      if (typeof window === 'undefined' || !(window as any).ethereum) {
+        throw new Error('MetaMask not installed');
+      }
+      if (!contractAddress || !ethers.isAddress(contractAddress)) {
+        throw new Error('Vault contract address is not deployed or invalid');
+      }
 
-    setTxPending(true);
-    setTxStatus('Submitting transaction...');
-    setTxError(null);
+      setTxPending(true);
+      setTxStatus('Submitting transaction...');
+      setTxError(null);
 
-    try {
-      const provider = new ethers.BrowserProvider((window as any).ethereum);
-      const signer = await provider.getSigner();
-      const contract = new ethers.Contract(contractAddress, abi, signer);
+      try {
+        const provider = new ethers.BrowserProvider((window as any).ethereum);
+        const signer = await provider.getSigner();
+        const contract = new ethers.Contract(contractAddress, abi, signer);
 
-      const tx = await contract[functionName](...args, { value: options?.value || 0 });
-      setTxStatus(`Tx broadcasted: ${tx.hash.slice(0, 10)}... Confirming...`);
-      
-      const receipt = await tx.wait();
-      setTxStatus(`Confirmed in block #${receipt.blockNumber}!`);
-      
-      return receipt;
-    } catch (error: any) {
-      const message = error.reason || error.message || 'Transaction failed';
-      setTxError(message);
-      setTxStatus(`Failed: ${message}`);
-      throw error;
-    } finally {
-      setTimeout(() => {
-        setTxPending(false);
-        setTxStatus(null);
-      }, 3000);
-    }
-  }, []);
+        const tx = await contract[functionName](...args, { value: options?.value || 0 });
+        setTxStatus(`Tx broadcasted: ${tx.hash.slice(0, 10)}... Confirming...`);
+
+        const receipt = await tx.wait();
+        if (!receipt || receipt.status === 0) {
+          throw new Error('Transaction reverted on-chain');
+        }
+        setTxStatus(`Confirmed in block #${receipt.blockNumber}!`);
+
+        return receipt;
+      } catch (error: any) {
+        const message = error.shortMessage || error.reason || error.message || 'Transaction failed';
+        setTxError(message);
+        setTxStatus(`Failed: ${message}`);
+        throw error;
+      } finally {
+        setTimeout(() => {
+          setTxPending(false);
+          setTxStatus(null);
+        }, 3000);
+      }
+    },
+    []
+  );
 
   return { executeWrite, txPending, txStatus, txError };
 }
