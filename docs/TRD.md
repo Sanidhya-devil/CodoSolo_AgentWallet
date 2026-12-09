@@ -11,7 +11,7 @@
 
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Contracts** | Solidity `0.8.24`, OpenZeppelin `4.9.6` (`shanghai` EVM, `via_ir = true`) | Smart account, `tUSD8`/ETH policy engine, EIP-3009/EIP-2612 deposits, guardian recovery, ERC-8004-inspired registries |
+| **Contracts** | Solidity `0.8.24`, OpenZeppelin `4.9.6` (`shanghai` EVM, `optimizer = true`, `runs = 1000`) | Smart account, `tUSD8`/ETH policy engine, EIP-3009/EIP-2612 deposits, guardian recovery, ERC-8004-inspired registries |
 | **Contract Tooling** | Foundry (`forge`, `cast`, `anvil`) & Hardhat + Ethers.js v6 | Unit tests (`AevumAgentVault.t.sol`, `AgentVault.test.ts`), `StdInvariant` fuzzing (`AgentVaultInvariant.t.sol`), Shanghai opcode check, `DeployAevum.s.sol` |
 | **Account Abstraction & Direct Execution** | ERC-4337 (`IAccount`, `IEntryPoint`, `IPaymaster`) + `executeByAgent` | UserOperation validation (`validateUserOp`) plus direct Aevum execution (`executeByAgent`) |
 | **Backend API** | Python `3.12`, FastAPI, SQLite 3, `bcrypt`, HS256 JWT, `uvicorn` (`:8000`) | Authenticated policy/activity/alert persistence and protected `/api/detector/evaluate` endpoint |

@@ -1,7 +1,7 @@
 # AgentVault — Test & Verification Report
 
 **Separated Suite Matrix: Foundry Unit, Foundry `StdInvariant`, Hardhat Unit, Python Scenarios, Backend Security & Dashboard Build**  
-**Environment Target:** Shanghai EVM (`solc 0.8.24`, `via_ir = true`, OpenZeppelin `4.9.6`), Foundry (`forge`, `anvil`), Hardhat, Ethers.js v6, Python `3.12`, FastAPI + SQLite 3, Vite + TypeScript  
+**Environment Target:** Shanghai EVM (`solc 0.8.24`, `optimizer = true`, `optimizer_runs = 1000`, `via_ir = false`, OpenZeppelin `4.9.6`), Foundry (`forge`, `anvil`), Hardhat, Ethers.js v6, Python `3.12`, FastAPI + SQLite 3, Vite + TypeScript  
 **Verification Status:** *Post-merge verification completed on `main` (`918498b`) for Foundry unit & `StdInvariant` suites, Shanghai bytecode check, Hardhat unit suite, Python backend/scenario unit tests, and Dashboard build. Live Anvil E2E (`agent/run_scenarios.py`) and Phase 0 / Phase 1.5 Aevum testnet runs (`test_live_aevum.py`) remain **⏳ Pending**.*
 
 > **Cryptography Framing:** Built for QDay's post-quantum network; EVM smart-account and transaction signatures currently use `secp256k1` ECDSA (EIP-191 / EIP-712).
@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :--- |
 | **1. Foundry Unit & Security Tests** | `contracts/test/AevumAgentVault.t.sol` | 24 tests (9 baseline + 15 hardening / EIP-2612 / `DeployAevum` tests) | **✅ 24/24 passed** (`forge test -vv`) |
 | **2. Foundry `StdInvariant` Fuzz Suite** | `contracts/test/AgentVaultInvariant.t.sol` | `AgentVaultHandler` + 7 `invariant_*` checks (`256 runs`, `128,000 calls`, `0 reverts`) | **✅ 1/1 suite passed** (`forge test -vv`) |
-| **3. Shanghai EVM Bytecode Check** | `contracts/scripts/check-shanghai.mjs out` | Scans Foundry `out/` artifacts for forbidden Cancun opcodes | **✅ 58 bytecode blobs checked — Shanghai-safe** |
+| **3. Shanghai EVM Bytecode Check** | `contracts/scripts/check-shanghai.mjs out` | Scans Foundry `out/` artifacts for forbidden Cancun opcodes | **✅ 64 bytecode blobs checked — Shanghai-safe** |
 | **4. Hardhat Unit & ERC-4337 Paymaster Tests** | `contracts/test/AgentVault.test.ts` | 24 tests across 6 describe blocks (`36` Solidity files compiled) | **✅ 24/24 passing** (`npx hardhat test`) |
 | **5. Python Backend & Scenario Unit Tests** | `backend/test_app.py`, `agent/test_run_scenarios.py` | Auth/role validation, `/api/policy` & `/api/detector/evaluate` auth, `discover_deployments`, `DetectorService`, `test_live_aevum` helpers | **✅ 10/10 passed** (`python -m unittest ... -v`) |
 | **6. Dashboard Typecheck & Build** | `dashboard/` (`npx tsc --noEmit`, `npm run build`) | TypeScript check & Vite bundle (`1722` modules) | **✅ Passed** |

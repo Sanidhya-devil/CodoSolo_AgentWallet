@@ -20,7 +20,7 @@
 | Live On-Chain Evidence (`8/8` tests) | ⏳ Pending User Action (Post-Deploy) | Run `python test_live_aevum.py` after deploy to populate [`ONCHAIN_EVIDENCE.md`](ONCHAIN_EVIDENCE.md) |
 | Demo Video (3–5 min) | ⏳ Pending User Action (OBS Recording) | Record live walkthrough via OBS following [`docs/VIDEO_SCRIPT.md`](docs/VIDEO_SCRIPT.md) |
 | `tUSD8` Stablecoin Integration | ✅ Implemented | Native 6-decimal token policy engine (`0x456569838f1d43009A91ebA4263147Afd7233483`), EIP-3009 & EIP-2612 deposits |
-| Shanghai EVM Compliance | ✅ Verified | `solc 0.8.24`, OpenZeppelin `4.9.6`, `evm_version = "shanghai"`, `58 bytecode blobs checked — Shanghai-safe` (`check-shanghai.mjs`) |
+| Shanghai EVM Compliance | ✅ Verified | `solc 0.8.24`, OpenZeppelin `4.9.6`, `evm_version = "shanghai"`, `64 bytecode blobs checked — Shanghai-safe` (`check-shanghai.mjs`) |
 | Smart Contract & Backend Tests | ✅ Verified (Unit & Fuzz) / ⏳ Pending Anvil E2E | Foundry `24/24` + `StdInvariant` `1/1` (`7` invariants, `256 runs` / `128k calls`), Hardhat `24/24`, Python unittest `10/10`; live Anvil E2E pending |
 | ERC-8004-Inspired Identity & Reputation | ✅ Implemented | `ERC8004Identity.sol` AgentCard NFT + `ERC8004Reputation.sol` trust scoring (e.g. `95/100`) |
 | Functional Dashboard & Backend | ✅ Verified (`1722` modules) | React dashboard (`http://localhost:3000`, `tsc` + `vite build` passed) + FastAPI JWT backend (`http://localhost:8000`) consuming `deployments.json` |

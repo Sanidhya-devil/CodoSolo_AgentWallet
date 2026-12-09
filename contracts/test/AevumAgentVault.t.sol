@@ -586,29 +586,35 @@ contract AevumAgentVaultTest is Test {
         tusd8.mint(depositor, 2 * depositAmount);
 
         // Expired permit
-        uint256 expiredDeadline = block.timestamp - 1;
-        (uint8 vExp, bytes32 rExp, bytes32 sExp) = _signPermit(
-            depositKey, depositor, address(vault), depositAmount, tusd8.nonces(depositor), expiredDeadline
-        );
-        vm.expectRevert(MockUSD8.PermitExpired.selector);
-        vault.depositWithPermit(address(tusd8), depositor, depositAmount, expiredDeadline, vExp, rExp, sExp);
+        {
+            uint256 expiredDeadline = block.timestamp - 1;
+            (uint8 vExp, bytes32 rExp, bytes32 sExp) = _signPermit(
+                depositKey, depositor, address(vault), depositAmount, tusd8.nonces(depositor), expiredDeadline
+            );
+            vm.expectRevert(MockUSD8.PermitExpired.selector);
+            vault.depositWithPermit(address(tusd8), depositor, depositAmount, expiredDeadline, vExp, rExp, sExp);
+        }
 
         // Wrong signer
         uint256 deadline = block.timestamp + 1 hours;
-        (uint8 vBad, bytes32 rBad, bytes32 sBad) = _signPermit(
-            0xDEAD, depositor, address(vault), depositAmount, tusd8.nonces(depositor), deadline
-        );
-        vm.expectRevert(MockUSD8.InvalidSignature.selector);
-        vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vBad, rBad, sBad);
+        {
+            (uint8 vBad, bytes32 rBad, bytes32 sBad) = _signPermit(
+                0xDEAD, depositor, address(vault), depositAmount, tusd8.nonces(depositor), deadline
+            );
+            vm.expectRevert(MockUSD8.InvalidSignature.selector);
+            vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vBad, rBad, sBad);
+        }
 
         // Valid permit then replay
-        (uint8 vOk, bytes32 rOk, bytes32 sOk) = _signPermit(
-            depositKey, depositor, address(vault), depositAmount, tusd8.nonces(depositor), deadline
-        );
-        vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vOk, rOk, sOk);
+        {
+            (uint8 vOk, bytes32 rOk, bytes32 sOk) = _signPermit(
+                depositKey, depositor, address(vault), depositAmount, tusd8.nonces(depositor), deadline
+            );
+            vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vOk, rOk, sOk);
 
-        vm.expectRevert(MockUSD8.InvalidSignature.selector);
-        vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vOk, rOk, sOk);
+            vm.expectRevert(MockUSD8.InvalidSignature.selector);
+            vault.depositWithPermit(address(tusd8), depositor, depositAmount, deadline, vOk, rOk, sOk);
+        }
     }
 
     function test_DeployAevum_RejectsUnsupportedChainAndMissingLiveEnv() public {

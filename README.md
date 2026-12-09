@@ -183,7 +183,7 @@ Copy [`.env.example`](.env.example) to `.env` (never commit `.env` or private ke
 cd contracts
 npm ci
 
-# Compile targeting Shanghai EVM (solc 0.8.24, via_ir = true)
+# Compile targeting Shanghai EVM (solc 0.8.24, optimizer = true, runs = 1000)
 forge build
 
 # Verify zero Cancun opcodes (MCOPY, TSTORE, TLOAD, BLOBHASH, BLOBBASEFEE)

@@ -861,6 +861,11 @@ export default function App() {
       addLog('WARN', '[CONTAINMENT] Freeze requested, but agent status is already FROZEN.');
       return;
     }
+    if (status === 'REVOKED' || status === 'RECOVERED') {
+      showNotice('WARN', `Cannot freeze agent while status is ${status}.`);
+      addLog('WARN', `[CONTAINMENT] Freeze blocked: agent status is ${status}.`);
+      return;
+    }
 
     if (isLiveConnected) {
       if (!walletAddress || !(window as any).ethereum) {
@@ -921,9 +926,13 @@ export default function App() {
   };
 
   const handleUnfreeze = async () => {
-    if (status === 'ACTIVE') {
-      showNotice('WARN', 'Agent is already ACTIVE.');
-      addLog('INFO', '[CONTAINMENT] Unfreeze requested, but agent is already ACTIVE.');
+    if (status !== 'FROZEN') {
+      const msg =
+        status === 'ACTIVE'
+          ? 'Agent is already ACTIVE.'
+          : `Cannot unfreeze agent while status is ${status}.`;
+      showNotice('WARN', msg);
+      addLog('INFO', `[CONTAINMENT] Unfreeze blocked: current status is ${status}.`);
       return;
     }
 
@@ -2037,8 +2046,8 @@ export default function App() {
             ) : (
               <button
                 onClick={() => handleManualFreeze('Manual security containment trigger')}
-                disabled={isTxPending}
-                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 shadow-lg shadow-rose-950/40"
+                disabled={isTxPending || status === 'REVOKED' || status === 'RECOVERED'}
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 shadow-lg shadow-rose-950/40 disabled:opacity-50"
               >
                 <Lock size={14} /> {isTxPending ? 'Confirming...' : 'Freeze'}
               </button>
@@ -2046,8 +2055,8 @@ export default function App() {
 
             <button
               onClick={handleRevoke}
-              disabled={isTxPending}
-              className="px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold tracking-wide transition flex items-center gap-1.5"
+              disabled={isTxPending || status === 'REVOKED'}
+              className="px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold tracking-wide transition flex items-center gap-1.5 disabled:opacity-50"
             >
               <Ban size={14} className="text-rose-400" /> Revoke
             </button>
@@ -2339,7 +2348,7 @@ export default function App() {
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <button
                       onClick={() => handleManualFreeze('Manual security containment')}
-                      disabled={status === 'FROZEN' || isTxPending}
+                      disabled={status === 'FROZEN' || status === 'REVOKED' || status === 'RECOVERED' || isTxPending}
                       className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:border-rose-500 hover:bg-rose-500/20 transition-all text-left group disabled:opacity-50"
                     >
                       <Lock className="text-rose-400 group-hover:text-rose-300" size={24} />
@@ -2350,7 +2359,7 @@ export default function App() {
                     </button>
                     <button
                       onClick={handleUnfreeze}
-                      disabled={status === 'ACTIVE' || isTxPending}
+                      disabled={status !== 'FROZEN' || isTxPending}
                       className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-500/20 transition-all text-left group disabled:opacity-50"
                     >
                       <Unlock className="text-emerald-400 group-hover:text-emerald-300" size={24} />
@@ -2532,9 +2541,8 @@ export default function App() {
                           type="number"
                           step="0.01"
                           min="0"
-                          max={dailyCap}
                           value={roundTusd8(perTxCap)}
-                          onChange={(e) => setPerTxCap(roundTusd8(parseFloat(e.target.value) || 0))}
+                          onChange={(e) => setPerTxCap(roundTusd8(Math.max(0, parseFloat(e.target.value) || 0)))}
                           className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white font-mono text-lg focus:border-cyan-500 focus:outline-none"
                         />
                         <p className="text-[10px] text-slate-500 mt-1">
@@ -2550,16 +2558,22 @@ export default function App() {
                           name="dailyCap"
                           type="number"
                           step="0.01"
-                          min={perTxCap}
+                          min="0"
                           value={roundTusd8(dailyCap)}
                           onChange={(e) =>
-                            setDailyCap(roundTusd8(Math.max(parseFloat(e.target.value) || 0, perTxCap)))
+                            setDailyCap(roundTusd8(Math.max(0, parseFloat(e.target.value) || 0)))
                           }
                           className="w-full px-4 py-3 rounded-xl bg-[#030712] border border-slate-700 text-white font-mono text-lg focus:border-cyan-500 focus:outline-none"
                         />
-                        <p className="text-[10px] text-slate-500 mt-1">
-                          Cumulative 24-hour spending limit in tUSD8
-                        </p>
+                        {perTxCap > dailyCap ? (
+                          <p className="text-[10px] text-rose-400 mt-1">
+                            Daily cap must be at least Per-Transaction Cap (${perTxCap.toFixed(2)} tUSD8).
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Cumulative 24-hour spending limit in tUSD8
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -3129,12 +3143,20 @@ export default function App() {
                       className={`px-3 py-1 rounded text-sm font-bold ${
                         recoveryCompleted
                           ? 'bg-cyan-500/10 text-cyan-300'
+                          : recoveryVetoed
+                          ? 'bg-rose-500/10 text-rose-300'
                           : recoveryRequested
                           ? 'bg-amber-500/10 text-amber-300'
                           : 'bg-emerald-500/10 text-emerald-300'
                       }`}
                     >
-                      {recoveryCompleted ? 'RECOVERED' : recoveryRequested ? 'RECOVERY_PENDING' : 'SECURE'}
+                      {recoveryCompleted
+                        ? 'RECOVERED'
+                        : recoveryVetoed
+                        ? 'VETOED'
+                        : recoveryRequested
+                        ? 'RECOVERY_PENDING'
+                        : 'SECURE'}
                     </span>
                   </div>
 

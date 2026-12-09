@@ -39,6 +39,58 @@ contract DeployAevum is Script {
         require(addr != address(0), string.concat("DeployAevum: zero ", envKey));
     }
 
+    struct DeployAddresses {
+        address deployer;
+        address vault;
+        address entryPoint;
+        address identity;
+        address reputation;
+        address token;
+        address merchant;
+        address agentKey;
+        address detector;
+    }
+
+    function _writeManifestAndLog(bool isLocal, DeployAddresses memory addrs) internal {
+        string memory rpcUrl = isLocal
+            ? vm.envOr("RPC_URL", string("http://127.0.0.1:8545"))
+            : (block.chainid == FORK_CHAIN
+                ? vm.envOr("RPC_URL", string("http://127.0.0.1:8555"))
+                : "https://rpc-test.qday.info");
+        string memory explorerUrl = block.chainid == AEVUM_CHAIN ? "https://explorer-test.qday.info" : "";
+        string memory outPath = isLocal ? "../deployments.local.json" : "../deployments.json";
+
+        string memory jsonKey = "deployment";
+        vm.serializeUint(jsonKey, "chainId", block.chainid);
+        vm.serializeString(jsonKey, "rpcUrl", rpcUrl);
+        vm.serializeString(jsonKey, "explorerUrl", explorerUrl);
+        vm.serializeAddress(jsonKey, "vault", addrs.vault);
+        vm.serializeAddress(jsonKey, "identity", addrs.identity);
+        vm.serializeAddress(jsonKey, "reputation", addrs.reputation);
+        vm.serializeAddress(jsonKey, "tusd8", addrs.token);
+        vm.serializeAddress(jsonKey, "entryPoint", addrs.entryPoint);
+        vm.serializeAddress(jsonKey, "owner", addrs.deployer);
+        vm.serializeAddress(jsonKey, "agent", addrs.agentKey);
+        string memory finalJson = vm.serializeAddress(jsonKey, "detector", addrs.detector);
+        vm.writeJson(finalJson, outPath);
+
+        console.log("==================================================");
+        console.log("AEVUM DEPLOYMENT COMPLETED");
+        console.log("==================================================");
+        console.log("Chain ID         :", block.chainid);
+        console.log("Deployer / Owner :", addrs.deployer);
+        console.log("AgentVault       :", addrs.vault);
+        console.log("EntryPoint       :", addrs.entryPoint);
+        console.log("ERC8004Identity  :", addrs.identity);
+        console.log("ERC8004Reputation:", addrs.reputation);
+        console.log("tUSD8 Token      :", addrs.token);
+        console.log("Merchant Recipient:", addrs.merchant);
+        console.log("Agent Key        :", addrs.agentKey);
+        console.log("Detector         :", addrs.detector);
+        console.log("Manifest Written :", outPath);
+        console.log("==================================================");
+    }
+
     function run()
         external
         returns (
@@ -114,43 +166,20 @@ contract DeployAevum is Script {
 
         vm.stopBroadcast();
 
-        // 6. Emit deployment manifest JSON
-        string memory rpcUrl = isLocal
-            ? vm.envOr("RPC_URL", string("http://127.0.0.1:8545"))
-            : (block.chainid == FORK_CHAIN
-                ? vm.envOr("RPC_URL", string("http://127.0.0.1:8555"))
-                : "https://rpc-test.qday.info");
-        string memory explorerUrl = block.chainid == AEVUM_CHAIN ? "https://explorer-test.qday.info" : "";
-        string memory outPath = isLocal ? "../deployments.local.json" : "../deployments.json";
-
-        string memory jsonKey = "deployment";
-        vm.serializeUint(jsonKey, "chainId", block.chainid);
-        vm.serializeString(jsonKey, "rpcUrl", rpcUrl);
-        vm.serializeString(jsonKey, "explorerUrl", explorerUrl);
-        vm.serializeAddress(jsonKey, "vault", address(vault));
-        vm.serializeAddress(jsonKey, "identity", address(identity));
-        vm.serializeAddress(jsonKey, "reputation", address(reputation));
-        vm.serializeAddress(jsonKey, "tusd8", token);
-        vm.serializeAddress(jsonKey, "entryPoint", entryPointAddr);
-        vm.serializeAddress(jsonKey, "owner", deployer);
-        vm.serializeAddress(jsonKey, "agent", agentKey);
-        string memory finalJson = vm.serializeAddress(jsonKey, "detector", detector);
-        vm.writeJson(finalJson, outPath);
-
-        console.log("==================================================");
-        console.log("AEVUM DEPLOYMENT COMPLETED");
-        console.log("==================================================");
-        console.log("Chain ID         :", block.chainid);
-        console.log("Deployer / Owner :", deployer);
-        console.log("AgentVault       :", address(vault));
-        console.log("EntryPoint       :", entryPointAddr);
-        console.log("ERC8004Identity  :", address(identity));
-        console.log("ERC8004Reputation:", address(reputation));
-        console.log("tUSD8 Token      :", token);
-        console.log("Merchant Recipient:", merchant);
-        console.log("Agent Key        :", agentKey);
-        console.log("Detector         :", detector);
-        console.log("Manifest Written :", outPath);
-        console.log("==================================================");
+        // 6. Emit deployment manifest JSON & summary logs
+        _writeManifestAndLog(
+            isLocal,
+            DeployAddresses({
+                deployer: deployer,
+                vault: address(vault),
+                entryPoint: entryPointAddr,
+                identity: address(identity),
+                reputation: address(reputation),
+                token: token,
+                merchant: merchant,
+                agentKey: agentKey,
+                detector: detector
+            })
+        );
     }
 }
